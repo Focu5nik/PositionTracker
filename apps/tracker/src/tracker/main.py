@@ -1,14 +1,29 @@
 import os
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from apps.tracker_contract import valid_dev_signing_key
 
-from .core.db import lifespan
+from .core.db import database_url
 from .core.errors import register_error_handlers
 from .health.router import router as health_router
 from .identity.router import router as identity_router
 from .projects.router import register_projects
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    engine = create_async_engine(
+        database_url(), pool_pre_ping=True, hide_parameters=True
+    )
+    app.state.sessions = async_sessionmaker(engine)
+    try:
+        yield
+    finally:
+        await engine.dispose()
 
 
 def create_app(
