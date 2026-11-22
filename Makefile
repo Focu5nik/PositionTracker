@@ -16,7 +16,7 @@ lint:
 	$(DOCKER) compose run --rm -T --no-deps monolith mypy
 
 test:
-	$(DOCKER) compose run --build --rm -T --no-deps monolith python -m pytest
+	$(DOCKER) compose run --build --rm -T --no-deps -e TRACKER_ENABLE_DEV_WHOAMI=0 monolith python -m pytest
 
 migrate:
 	$(DOCKER) compose exec -T monolith python -m apps.monolith.manage migrate

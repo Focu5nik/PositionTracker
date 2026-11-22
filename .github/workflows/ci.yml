@@ -20,7 +20,11 @@ jobs:
       - name: Test HTTP endpoints and catalog
         run: make test
       - name: Smoke test Compose
+        shell: bash
         run: |
+          TRACKER_PRIVATE_KEY="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048)"
+          TRACKER_PUBLIC_KEY="$(openssl pkey -pubout <<< "$TRACKER_PRIVATE_KEY")"
+          export TRACKER_PRIVATE_KEY TRACKER_PUBLIC_KEY TRACKER_ENABLE_DEV_WHOAMI=1
           make up
           make migrate
           docker compose exec -T tracker python -m alembic downgrade base
