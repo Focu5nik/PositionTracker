@@ -1,22 +1,36 @@
+from functools import lru_cache
 from time import time
 
 import jwt
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from apps.tracker_contract import (
     DEV_ISSUER,
-    DEV_SIGNING_ALGORITHM,
     MAX_TENANT_ID,
+    MIN_RSA_KEY_BITS,
     MONOLITH_SERVICE,
+    SIGNING_ALGORITHM,
     TRACKER_AUDIENCE,
-    valid_dev_signing_key,
 )
 
 
-def issue_tracker_token(*, tenant_id: int, scopes: list[str], signing_key: str) -> str:
+@lru_cache(maxsize=1)
+def _load_private_key(pem: str) -> RSAPrivateKey:
+    error = "TRACKER_PRIVATE_KEY must contain an unencrypted RSA private PEM of at least 2048 bits"
+    try:
+        key = load_pem_private_key(pem.strip().encode(), password=None)
+    except ValueError, TypeError, UnsupportedAlgorithm:
+        raise ValueError(error) from None
+    if not isinstance(key, RSAPrivateKey) or key.key_size < MIN_RSA_KEY_BITS:
+        raise ValueError(error)
+    return key
+
+
+def issue_tracker_token(*, tenant_id: int, scopes: list[str], private_key_pem: str) -> str:
     if type(tenant_id) is not int or not 0 < tenant_id <= MAX_TENANT_ID:
         raise ValueError("Tracker tenant ID is out of range")
-    if not valid_dev_signing_key(signing_key):
-        raise ValueError("Tracker signing key must contain at least 32 bytes")
 
     return jwt.encode(
         {
@@ -27,6 +41,6 @@ def issue_tracker_token(*, tenant_id: int, scopes: list[str], signing_key: str) 
             "tenant_id": tenant_id,
             "scopes": scopes,
         },
-        signing_key,
-        algorithm=DEV_SIGNING_ALGORITHM,
+        _load_private_key(private_key_pem),
+        algorithm=SIGNING_ALGORITHM,
     )

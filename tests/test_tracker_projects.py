@@ -1,7 +1,6 @@
 import asyncio
 import json
 import os
-import secrets
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
@@ -24,18 +23,13 @@ from apps.tracker_contract import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE
 
 
 @pytest.fixture
-def key():
-    return secrets.token_urlsafe(48)
+def headers(private_key_pem):
+    return authorization(private_key_pem, PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE)
 
 
-@pytest.fixture
-def headers(key):
-    return authorization(key, PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE)
-
-
-def authorization(key, *scopes, tenant_id=1):
+def authorization(private_key_pem, *scopes, tenant_id=1):
     token = issue_tracker_token(
-        tenant_id=tenant_id, scopes=list(scopes), signing_key=key
+        tenant_id=tenant_id, scopes=list(scopes), private_key_pem=private_key_pem
     )
     return {"Authorization": f"Bearer {token}"}
 
@@ -52,8 +46,8 @@ def payload():
 
 
 @pytest.fixture
-def client(key, tracker_db_env):
-    with TestClient(create_app(dev_signing_key=key, enable_dev_whoami=False)) as client:
+def client(public_key_pem, tracker_db_env):
+    with TestClient(create_app(public_key_pem=public_key_pem, enable_dev_whoami=False)) as client:
         yield client
 
 
@@ -66,12 +60,12 @@ def client(key, tracker_db_env):
         ("PATCH", "/{id}", [PROJECTS_READ_SCOPE]),
     ],
 )
-def test_scope_is_required(client, key, payload, method, suffix, scopes):
+def test_scope_is_required(client, private_key_pem, payload, method, suffix, scopes):
     path = PROJECTS_PATH + suffix.format(id=uuid4())
     bodies = {"POST": payload, "PATCH": {"config_version": 1}}
     body = {"json": bodies[method]} if method in bodies else {}
     assert client.request(method, path, **body).status_code == 401
-    denied = client.request(method, path, headers=authorization(key, *scopes), **body)
+    denied = client.request(method, path, headers=authorization(private_key_pem, *scopes), **body)
     assert denied.status_code == 403
 
 
@@ -128,7 +122,7 @@ def test_invalid_patch_input(client, headers, patch):
     assert response.status_code == 422
 
 
-def test_catalog_fixture_checks_company_and_tenant(client, key, headers, payload):
+def test_catalog_fixture_checks_company_and_tenant(client, private_key_pem, headers, payload):
     for invalid in [{"company_id": 43}, {"location_ids": [102, 999]}]:
         response = client.post(PROJECTS_PATH, json=payload | invalid, headers=headers)
         assert response.status_code == 422
@@ -137,7 +131,7 @@ def test_catalog_fixture_checks_company_and_tenant(client, key, headers, payload
     response = client.post(
         PROJECTS_PATH,
         json=payload,
-        headers=authorization(key, PROJECTS_WRITE_SCOPE, tenant_id=2)
+        headers=authorization(private_key_pem, PROJECTS_WRITE_SCOPE, tenant_id=2)
         | {"X-Tenant-ID": "1"},
     )
     assert response.status_code == 422
@@ -203,9 +197,9 @@ def schema(monkeypatch):
 
 
 @pytest.fixture
-def database_client(schema, key):
+def database_client(schema, public_key_pem):
     with TestClient(
-        create_app(dev_signing_key=key, enable_dev_whoami=False),
+        create_app(public_key_pem=public_key_pem, enable_dev_whoami=False),
         backend_options={"loop_factory": asyncio.SelectorEventLoop},
     ) as client:
         yield client
@@ -218,7 +212,7 @@ def post_project(client, headers, payload):
 
 
 def test_tracker_project_round_trip_and_tenant_isolation(
-    database_client, key, headers, payload
+    database_client, private_key_pem, headers, payload
 ):
     path, project = post_project(database_client, headers, payload)
     assert path == f"{PROJECTS_PATH}/{project['id']}"
@@ -252,7 +246,7 @@ def test_tracker_project_round_trip_and_tenant_isolation(
     assert database_client.get(second_path, headers=headers).json() == second_project
     assert database_client.get(path, headers=headers).json() == project
     foreign = authorization(
-        key, PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE, tenant_id=2
+        private_key_pem, PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE, tenant_id=2
     ) | {"X-Tenant-ID": "1"}
     own_missing = database_client.get(f"{PROJECTS_PATH}/{uuid4()}", headers=headers)
     foreign_detail = database_client.get(path, headers=foreign)

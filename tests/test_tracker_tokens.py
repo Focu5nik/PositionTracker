@@ -1,7 +1,11 @@
-import secrets
-
 import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric.rsa import generate_private_key
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+)
 
 from apps.monolith import tracker_tokens
 
@@ -10,17 +14,18 @@ from apps.monolith import tracker_tokens
     ("tenant_id", "scopes"),
     [(1, ["tracker:whoami"]), (2**63 - 1, ["tracker:projects:read", "tracker:whoami"])],
 )
-def test_issuer_signs_the_supplied_tenant_and_scopes(tenant_id, scopes, monkeypatch):
-    signing_key = secrets.token_urlsafe(32)
+def test_issuer_signs_the_supplied_tenant_and_scopes(
+    tenant_id, scopes, private_key_pem, public_key_pem, monkeypatch
+):
     monkeypatch.setattr(tracker_tokens, "time", lambda: 2_000_000_000)
 
     token = tracker_tokens.issue_tracker_token(
-        tenant_id=tenant_id, scopes=scopes, signing_key=signing_key
+        tenant_id=tenant_id, scopes=scopes, private_key_pem=private_key_pem
     )
     claims = jwt.decode(
         token,
-        signing_key,
-        algorithms=["HS256"],
+        public_key_pem,
+        algorithms=["RS256"],
         issuer="positiontracker-dev",
         audience="positiontracker-tracker",
         options={"verify_exp": False},
@@ -36,13 +41,18 @@ def test_issuer_signs_the_supplied_tenant_and_scopes(tenant_id, scopes, monkeypa
 
 
 @pytest.mark.parametrize("tenant_id", [True, 0, 2**63])
-def test_issuer_rejects_invalid_tenant_id(tenant_id):
+def test_issuer_rejects_invalid_tenant_id(tenant_id, private_key_pem):
     with pytest.raises(ValueError, match="tenant ID"):
         tracker_tokens.issue_tracker_token(
-            tenant_id=tenant_id, scopes=[], signing_key=secrets.token_urlsafe(32)
+            tenant_id=tenant_id, scopes=[], private_key_pem=private_key_pem
         )
 
 
-def test_issuer_rejects_missing_signing_key():
-    with pytest.raises(ValueError, match="signing key"):
-        tracker_tokens.issue_tracker_token(tenant_id=1, scopes=[], signing_key="")
+def test_issuer_rejects_missing_public_or_undersized_key(public_key_pem):
+    small_key = generate_private_key(public_exponent=65537, key_size=1024)
+    small_key_pem = small_key.private_bytes(
+        Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
+    ).decode()
+    for key_pem in ("", public_key_pem, small_key_pem):
+        with pytest.raises(ValueError, match="TRACKER_PRIVATE_KEY"):
+            tracker_tokens.issue_tracker_token(tenant_id=1, scopes=[], private_key_pem=key_pem)

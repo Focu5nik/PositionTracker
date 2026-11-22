@@ -37,9 +37,22 @@ curl.exe --fail --silent --show-error http://localhost:8001/health/live
 curl.exe --fail --silent --show-error http://localhost:8001/health/ready
 ```
 
+## Ключи сервисных токенов Tracker
+
+Сгенерируй пару PEM-ключей через OpenSSL. Файлы `*.local` игнорируются Git.
+
+```powershell
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out tracker-private.pem.local
+openssl pkey -in tracker-private.pem.local -pubout -out tracker-public.pem.local
+```
+
+В локальном `.env` задай `TRACKER_PRIVATE_KEY` и `TRACKER_PUBLIC_KEY`. Для каждой переменной вставь весь PEM, включая строки `BEGIN` и `END`, в одинарных кавычках с сохранением переносов строк. Compose передаёт приватный ключ монолиту, публичный ключ — Tracker.
+
+При переходе с HS256 убери прежнюю переменную `TRACKER_DEV_SIGNING_KEY` из `.env`. Пересобери и пересоздай оба сервиса вместе командой `docker compose up --build --wait monolith tracker`. Все ранее выпущенные HS256-токены получат `401`, поэтому клиентам внутренних маршрутов потребуется новый токен.
+
 ## Внутренний маршрут Tracker
 
-`GET /internal/v1/whoami` регистрируется при `TRACKER_ENABLE_DEV_WHOAMI=1`. Для локального демо перенеси две настройки `TRACKER_ENABLE_DEV_WHOAMI` и `TRACKER_DEV_SIGNING_KEY` из `.env.example` в существующий `.env` и выполни `docker compose up --build --wait`. Для релиза оставь флаг выключенным. Tracker принимает Bearer JWT с алгоритмом HS256, `iss=positiontracker-dev`, `aud=positiontracker-tracker`, `exp`, `sub`, положительным целым `tenant_id` и списком `scopes`, содержащим `tracker:whoami`. Неавторизованный запрос получает `401`, валидный токен без нужного scope получает `403`.
+Для локального `GET /internal/v1/whoami` добавь `TRACKER_ENABLE_DEV_WHOAMI=1` в `.env` перед запуском. Для релиза оставь флаг выключенным. Tracker принимает Bearer JWT с алгоритмом RS256, `iss=positiontracker-dev`, `aud=positiontracker-tracker`, `exp`, `sub`, положительным целым `tenant_id` и списком `scopes`. Неавторизованный запрос получает `401`, токен без `tracker:whoami` получает `403`.
 
 ### Вызов из Django
 
@@ -53,29 +66,25 @@ docker compose exec -T monolith python -m apps.monolith.manage shell -c "from ap
 
 ### Прямой вызов Tracker
 
-Этот пример для PowerShell создаёт минутный токен внутри контейнера и выводит JSON-ответ.
+Этот пример для PowerShell выпускает минутный токен в монолите и выводит JSON-ответ Tracker.
 
 ```powershell
 @'
 import os
-import time
 from urllib.request import Request, urlopen
 
-import jwt
+from apps.monolith.tracker_tokens import issue_tracker_token
+from apps.tracker_contract import WHOAMI_SCOPE
 
-claims = {
-    "iss": "positiontracker-dev",
-    "aud": "positiontracker-tracker",
-    "sub": "local-demo",
-    "exp": int(time.time()) + 60,
-    "tenant_id": 7,
-    "scopes": ["tracker:whoami"],
-}
-token = jwt.encode(claims, os.environ["TRACKER_DEV_SIGNING_KEY"], algorithm="HS256")
-request = Request("http://localhost:8000/internal/v1/whoami", headers={"Authorization": f"Bearer {token}"})
+token = issue_tracker_token(
+    tenant_id=7,
+    scopes=[WHOAMI_SCOPE],
+    private_key_pem=os.environ["TRACKER_PRIVATE_KEY"],
+)
+request = Request("http://tracker:8000/internal/v1/whoami", headers={"Authorization": f"Bearer {token}"})
 with urlopen(request, timeout=5) as response:
     print(response.read().decode())
-'@ | docker compose exec -T tracker python -
+'@ | docker compose exec -T monolith python -
 ```
 
 Ответ содержит `service`, `tenant_id`, `scopes` и имя подключённой базы `database`.
@@ -84,7 +93,7 @@ with urlopen(request, timeout=5) as response:
 
 После сборки примени `docker compose exec -T tracker python -m alembic upgrade head`. Ревизия `0002` добавляет четыре таблицы проектов в базу Tracker. На тестовой базе `docker compose exec -T tracker python -m alembic downgrade 0001` удалит таблицы вместе с проектами и историей. Повторный `upgrade head` создаст пустые таблицы.
 
-Маршруты `POST` и `GET /api/v1/projects`, а также `GET` и `PATCH /api/v1/projects/{id}` принимают service token. Настрой `TRACKER_DEV_SIGNING_KEY` в `.env` и пересоздай контейнер Tracker. Для GET нужен scope `tracker:projects:read`, для POST и PATCH — `tracker:projects:write`.
+Маршруты `POST` и `GET /api/v1/projects`, а также `GET` и `PATCH /api/v1/projects/{id}` принимают сервисный токен RS256. Для GET нужен scope `tracker:projects:read`, для POST и PATCH — `tracker:projects:write`.
 
 Проект создаётся с `config_version: 1`. Допустимы от 1 до 50 фраз длиной до 200 символов после нормализации пробелов. Регистр сохраняется. Допустимы сетки 3×3, 5×5 и 7×7 с конечным положительным радиусом в метрах. Платформа — `fake_maps`, расписание — `manual`. Для tenant `1` fixture разрешает компанию `42` и филиалы `101`, `102`, `103`.
 
@@ -104,11 +113,11 @@ from apps.tracker_contract import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE
 token = issue_tracker_token(
     tenant_id=1,
     scopes=[PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE],
-    signing_key=os.environ["TRACKER_DEV_SIGNING_KEY"],
+    private_key_pem=os.environ["TRACKER_PRIVATE_KEY"],
 )
 path = "/api/v1/projects"
 with httpx2.Client(
-    base_url="http://127.0.0.1:8000",
+    base_url="http://tracker:8000",
     headers={"Authorization": f"Bearer {token}"},
     timeout=5,
     trust_env=False,
@@ -128,7 +137,7 @@ with httpx2.Client(
     }).raise_for_status().json()
     print(updated)
     print(client.get(path).raise_for_status().json())
-'@ | docker compose exec -T tracker python -
+'@ | docker compose exec -T monolith python -
 ```
 
 ## Демо-данные и админка

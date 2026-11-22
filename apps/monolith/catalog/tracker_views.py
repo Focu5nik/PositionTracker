@@ -30,7 +30,7 @@ def get_tracker_identity(request: HttpRequest, tenant_id: int) -> JsonResponse:
         token = issue_tracker_token(
             tenant_id=tenant_id,
             scopes=[WHOAMI_SCOPE],
-            signing_key=settings.TRACKER_DEV_SIGNING_KEY,
+            private_key_pem=settings.TRACKER_PRIVATE_KEY,
         )
     except ValueError:
         return JsonResponse({"detail": "Tracker integration unavailable."}, status=503)

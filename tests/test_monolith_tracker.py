@@ -1,4 +1,3 @@
-import secrets
 from unittest.mock import Mock
 
 import httpx2
@@ -16,11 +15,10 @@ TRACKER_URL = "http://tracker:8000/internal/v1/whoami"
 
 
 @pytest.fixture
-def signing_key(settings):
+def configure_tracker(settings, private_key_pem):
     settings.TRACKER_ENABLE_DEV_WHOAMI = True
     settings.TRACKER_BASE_URL = "http://tracker:8000"
-    settings.TRACKER_DEV_SIGNING_KEY = secrets.token_urlsafe(32)
-    return settings.TRACKER_DEV_SIGNING_KEY
+    settings.TRACKER_PRIVATE_KEY = private_key_pem
 
 
 @pytest.fixture
@@ -34,7 +32,7 @@ def membership(client):
 
 
 @pytest.fixture
-def upstream(monkeypatch, signing_key):
+def upstream(monkeypatch, configure_tracker):
     outbound = Mock()
     monkeypatch.setattr(tracker_client.httpx2, "get", outbound)
     return outbound
@@ -59,7 +57,7 @@ def tracker_response(tenant_id, **extra):
 
 
 def test_member_gets_identity_and_monolith_sends_a_signed_tenant_token(
-    client, membership, upstream, signing_key, monkeypatch
+    client, membership, upstream, public_key_pem, monkeypatch
 ):
     now = 2_000_000_000
     monkeypatch.setattr(tracker_tokens, "time", lambda: now)
@@ -90,8 +88,8 @@ def test_member_gets_identity_and_monolith_sends_a_signed_tenant_token(
     assert scheme == "Bearer"
     claims = jwt.decode(
         token,
-        signing_key,
-        algorithms=["HS256"],
+        public_key_pem,
+        algorithms=["RS256"],
         issuer="positiontracker-dev",
         audience="positiontracker-tracker",
         options={"verify_exp": False},
@@ -143,7 +141,7 @@ def test_disabled_route_is_hidden_before_authentication(client, upstream, settin
 def test_no_request_leaves_django_if_signing_key_is_missing(
     client, membership, upstream, settings
 ):
-    settings.TRACKER_DEV_SIGNING_KEY = ""
+    settings.TRACKER_PRIVATE_KEY = ""
 
     assert client.get(whoami_url(membership.tenant_id)).status_code == 503
     assert upstream.call_count == 0

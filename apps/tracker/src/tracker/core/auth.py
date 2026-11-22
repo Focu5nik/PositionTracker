@@ -2,14 +2,15 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated
 
 import jwt
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
 
 from apps.tracker_contract import (
     DEV_ISSUER,
-    DEV_SIGNING_ALGORITHM,
     MAX_TENANT_ID,
+    SIGNING_ALGORITHM,
     TRACKER_AUDIENCE,
 )
 
@@ -33,7 +34,7 @@ async def get_service_principal(
         detail="Invalid or missing service token",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    key: str | None = request.app.state.dev_signing_key
+    key: RSAPublicKey | None = request.app.state.tracker_public_key
     if credentials is None or key is None:
         raise unauthorized
 
@@ -41,7 +42,7 @@ async def get_service_principal(
         claims = jwt.decode(
             credentials.credentials,
             key,
-            algorithms=[DEV_SIGNING_ALGORITHM],
+            algorithms=[SIGNING_ALGORITHM],
             issuer=DEV_ISSUER,
             audience=TRACKER_AUDIENCE,
             options={

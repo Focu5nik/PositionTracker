@@ -2,10 +2,13 @@ import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from apps.tracker_contract import valid_dev_signing_key
+from apps.tracker_contract import MIN_RSA_KEY_BITS
 
 from .core.db import database_url
 from .core.errors import register_error_handlers
@@ -27,26 +30,30 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 def create_app(
-    dev_signing_key: str | None = None, *, enable_dev_whoami: bool = True
+    public_key_pem: str | None = None, *, enable_dev_whoami: bool = True
 ) -> FastAPI:
     app = FastAPI(title="PositionTracker API", lifespan=lifespan)
     app.include_router(health_router)
-    if dev_signing_key is not None:
-        if not valid_dev_signing_key(dev_signing_key):
-            raise RuntimeError("TRACKER_DEV_SIGNING_KEY must contain at least 32 bytes")
+    public_key = None
+    if public_key_pem is not None:
+        error = "TRACKER_PUBLIC_KEY must contain an RSA public PEM of at least 2048 bits"
+        try:
+            public_key = load_pem_public_key(public_key_pem.strip().encode())
+        except ValueError, UnsupportedAlgorithm:
+            raise RuntimeError(error) from None
+        if not isinstance(public_key, RSAPublicKey) or public_key.key_size < MIN_RSA_KEY_BITS:
+            raise RuntimeError(error)
         if enable_dev_whoami:
             app.include_router(identity_router)
-    app.state.dev_signing_key = dev_signing_key
+    app.state.tracker_public_key = public_key
     register_projects(app)
     register_error_handlers(app)
     return app
 
 
 _enable_dev_whoami = os.getenv("TRACKER_ENABLE_DEV_WHOAMI") == "1"
-_dev_signing_key = os.getenv("TRACKER_DEV_SIGNING_KEY", "")
+_public_key_pem = os.getenv("TRACKER_PUBLIC_KEY", "")
 app = create_app(
-    dev_signing_key=_dev_signing_key
-    if _enable_dev_whoami
-    else _dev_signing_key or None,
+    public_key_pem=_public_key_pem if _enable_dev_whoami else _public_key_pem or None,
     enable_dev_whoami=_enable_dev_whoami,
 )

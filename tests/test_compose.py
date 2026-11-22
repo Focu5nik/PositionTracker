@@ -1,12 +1,10 @@
 import json
 import os
 import secrets
-import time
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 
 import httpx2
-import jwt
 import psycopg
 import pytest
 from alembic.config import Config
@@ -90,36 +88,13 @@ def test_tracker_alembic_revision_is_current(db_credentials):
 @pytest.mark.skipif(
     "TRACKER_DB_NAME" not in os.environ, reason="runs in the Tracker container"
 )
-def test_tracker_dev_identity_over_http():
-    url = "http://tracker:8000/internal/v1/whoami"
-    if os.environ.get("TRACKER_ENABLE_DEV_WHOAMI") != "1":
-        with pytest.raises(HTTPError) as failure:
-            urlopen(url, timeout=5)
-        with failure.value as response:
-            assert response.code == 404
-        return
-
-    claims = {
-        "iss": "positiontracker-dev",
-        "aud": "positiontracker-tracker",
-        "sub": "compose-smoke",
-        "exp": int(time.time()) + 60,
-        "tenant_id": 7,
-        "scopes": ["tracker:whoami"],
-    }
-    token = jwt.encode(claims, os.environ["TRACKER_DEV_SIGNING_KEY"], algorithm="HS256")
-    request = Request(
-        url, headers={"Authorization": f"Bearer {token}", "X-Tenant-ID": "42"}
-    )
-
-    with urlopen(request, timeout=5) as response:
-        assert response.status == 200
-        assert json.load(response) == {
-            "service": claims["sub"],
-            "tenant_id": claims["tenant_id"],
-            "scopes": claims["scopes"],
-            "database": os.environ["TRACKER_DB_NAME"],
-        }
+def test_tracker_dev_identity_requires_a_bearer_over_http():
+    assert "TRACKER_PRIVATE_KEY" not in os.environ
+    expected_status = 401 if os.environ.get("TRACKER_ENABLE_DEV_WHOAMI") == "1" else 404
+    with pytest.raises(HTTPError) as failure:
+        urlopen("http://tracker:8000/internal/v1/whoami", timeout=5)
+    with failure.value as response:
+        assert response.code == expected_status
 
 
 @pytest.mark.skipif(
@@ -128,6 +103,7 @@ def test_tracker_dev_identity_over_http():
     reason="requires the monolith Compose database and dev integration",
 )
 def test_monolith_issues_tracker_identity_after_browser_login(django_db_blocker):
+    assert "TRACKER_PUBLIC_KEY" not in os.environ
     username = "compose-whoami-" + secrets.token_hex(8)
     password = secrets.token_urlsafe(32)
     with django_db_blocker.unblock():

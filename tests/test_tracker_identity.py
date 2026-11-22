@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric.rsa import generate_private_key
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import TimeoutError
 
@@ -16,13 +17,8 @@ PATH = "/internal/v1/whoami"
 
 
 @pytest.fixture
-def key():
-    return secrets.token_urlsafe(48)
-
-
-@pytest.fixture
-def client(key, tracker_db_env):
-    with TestClient(create_app(dev_signing_key=key)) as test_client:
+def client(public_key_pem, tracker_db_env):
+    with TestClient(create_app(public_key_pem=public_key_pem)) as test_client:
         yield test_client
 
 
@@ -38,7 +34,7 @@ def claims():
     }
 
 
-def authorization(claims, key, algorithm="HS256"):
+def authorization(claims, key, algorithm="RS256"):
     return {"Authorization": f"Bearer {jwt.encode(claims, key, algorithm=algorithm)}"}
 
 
@@ -55,10 +51,10 @@ def read_database(monkeypatch):
 
 @pytest.mark.parametrize("tenant_id", [1, 2**63 - 1])
 def test_identity_uses_signed_tenant_and_ends_transaction(
-    client, claims, key, tenant_id, read_database
+    client, claims, rsa_key, tenant_id, read_database
 ):
     headers = {
-        **authorization({**claims, "tenant_id": tenant_id}, key),
+        **authorization({**claims, "tenant_id": tenant_id}, rsa_key),
         "X-Tenant-ID": "42",
     }
 
@@ -105,26 +101,26 @@ def test_missing_or_malformed_bearer_is_unauthorized(client, header, read_databa
     ],
 )
 def test_invalid_claims_are_unauthorized(
-    client, claims, key, claim, value, read_database
+    client, claims, rsa_key, claim, value, read_database
 ):
-    response = client.get(PATH, headers=authorization({**claims, claim: value}, key))
+    response = client.get(PATH, headers=authorization({**claims, claim: value}, rsa_key))
     assert response.status_code == 401
     assert response.json() == {"detail": "Invalid or missing service token"}
     read_database.assert_not_awaited()
 
 
 @pytest.mark.parametrize("claim", ["iss", "aud", "exp", "sub", "tenant_id", "scopes"])
-def test_required_claims_cannot_be_omitted(client, claims, key, claim, read_database):
+def test_required_claims_cannot_be_omitted(client, claims, rsa_key, claim, read_database):
     del claims[claim]
-    assert client.get(PATH, headers=authorization(claims, key)).status_code == 401
+    assert client.get(PATH, headers=authorization(claims, rsa_key)).status_code == 401
     read_database.assert_not_awaited()
 
 
-@pytest.mark.parametrize("algorithm", ["HS256", "HS384", "none"])
+@pytest.mark.parametrize("algorithm", ["HS256", "RS384", "none"])
 def test_requires_valid_signature_and_expected_algorithm(
-    client, claims, key, algorithm, read_database
+    client, claims, rsa_key, algorithm, read_database
 ):
-    signing_keys = {"HS256": secrets.token_urlsafe(32), "HS384": key, "none": None}
+    signing_keys = {"HS256": secrets.token_urlsafe(32), "RS384": rsa_key, "none": None}
     response = client.get(
         PATH, headers=authorization(claims, signing_keys[algorithm], algorithm)
     )
@@ -132,12 +128,18 @@ def test_requires_valid_signature_and_expected_algorithm(
     read_database.assert_not_awaited()
 
 
+def test_rs256_signed_by_another_key_is_unauthorized(client, claims, read_database):
+    other_key = generate_private_key(public_exponent=65537, key_size=2048)
+    assert client.get(PATH, headers=authorization(claims, other_key)).status_code == 401
+    read_database.assert_not_awaited()
+
+
 @pytest.mark.parametrize("scopes", [[], ["tracker:whoami:other"]])
 def test_valid_token_without_required_scope_is_forbidden(
-    client, claims, key, scopes, read_database
+    client, claims, rsa_key, scopes, read_database
 ):
     response = client.get(
-        PATH, headers=authorization({**claims, "scopes": scopes}, key)
+        PATH, headers=authorization({**claims, "scopes": scopes}, rsa_key)
     )
     assert response.status_code == 403
     read_database.assert_not_awaited()
@@ -150,22 +152,27 @@ def test_dev_route_is_absent_by_default(tracker_db_env):
 
 
 @pytest.mark.parametrize("key", ["", " " * 32])
-def test_enabled_dev_route_requires_a_signing_key(key):
-    with pytest.raises(RuntimeError, match="TRACKER_DEV_SIGNING_KEY"):
-        create_app(dev_signing_key=key)
+def test_tracker_rejects_empty_or_malformed_public_key(key):
+    with pytest.raises(RuntimeError, match="TRACKER_PUBLIC_KEY"):
+        create_app(public_key_pem=key)
+
+
+def test_tracker_rejects_private_key_in_public_configuration(private_key_pem):
+    with pytest.raises(RuntimeError, match="TRACKER_PUBLIC_KEY"):
+        create_app(public_key_pem=private_key_pem)
 
 
 def test_database_failure_ends_transaction_and_retry_uses_a_new_session(
     client,
     claims,
-    key,
+    rsa_key,
     read_database,
 ):
     read_database.side_effect = [
         TimeoutError("simulated database timeout"),
         "tracker_test",
     ]
-    headers = authorization(claims, key)
+    headers = authorization(claims, rsa_key)
     assert client.get(PATH, headers=headers).status_code == 503
     failed_session = read_database.await_args.args[0]
     assert not failed_session.in_transaction()
@@ -174,7 +181,7 @@ def test_database_failure_ends_transaction_and_retry_uses_a_new_session(
 
 
 def test_concurrent_requests_use_separate_sessions_and_tenants(
-    client, claims, key, monkeypatch
+    client, claims, rsa_key, monkeypatch
 ):
     sessions = []
     both_entered = asyncio.Event()
@@ -191,7 +198,7 @@ def test_concurrent_requests_use_separate_sessions_and_tenants(
 
     def get_identity(tenant_id):
         return client.get(
-            PATH, headers=authorization({**claims, "tenant_id": tenant_id}, key)
+            PATH, headers=authorization({**claims, "tenant_id": tenant_id}, rsa_key)
         )
 
     with ThreadPoolExecutor(max_workers=2) as executor:
