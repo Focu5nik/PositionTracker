@@ -6,3 +6,5 @@
 !apps/tracker/migrations/script.py.mako
 !tests/
 !tests/**/*.py
+!fixtures/
+!fixtures/companies.json

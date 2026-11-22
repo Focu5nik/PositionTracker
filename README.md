@@ -2,7 +2,7 @@
 
 Трекер позиций филиалов в локальной поисковой выдаче. Демо Coffee Demo охватывает три филиала, два поисковых запроса и сетку 5×5 на филиал. Один запуск даёт 150 проверок на синтетической платформе `fake_maps`.
 
-В **v0.3** Tracker получает собственные миграции Alembic, асинхронный доступ к PostgreSQL и локальный маршрут для проверки service token.
+В **v0.4** Tracker создаёт, читает и обновляет проекты мониторинга с историей конфигураций.
 
 ## Локальный запуск
 
@@ -78,7 +78,58 @@ with urlopen(request, timeout=5) as response:
 '@ | docker compose exec -T tracker python -
 ```
 
-Ответ содержит `service`, `tenant_id`, `scopes` и имя подключённой базы `database`. Baseline Alembic можно применить на существующем томе. Она создаёт историю в `alembic_version` в Tracker. Для проверки отката на отдельной тестовой базе выполни `docker compose exec -T tracker python -m alembic downgrade base`, затем `docker compose exec -T tracker python -m alembic upgrade head`.
+Ответ содержит `service`, `tenant_id`, `scopes` и имя подключённой базы `database`.
+
+## Проекты мониторинга в Tracker
+
+После сборки примени `docker compose exec -T tracker python -m alembic upgrade head`. Ревизия `0002` добавляет четыре таблицы проектов в базу Tracker. На тестовой базе `docker compose exec -T tracker python -m alembic downgrade 0001` удалит таблицы вместе с проектами и историей. Повторный `upgrade head` создаст пустые таблицы.
+
+Маршруты `POST` и `GET /api/v1/projects`, а также `GET` и `PATCH /api/v1/projects/{id}` принимают service token. Настрой `TRACKER_DEV_SIGNING_KEY` в `.env` и пересоздай контейнер Tracker. Для GET нужен scope `tracker:projects:read`, для POST и PATCH — `tracker:projects:write`.
+
+Проект создаётся с `config_version: 1`. Допустимы от 1 до 50 фраз длиной до 200 символов после нормализации пробелов. Регистр сохраняется. Допустимы сетки 3×3, 5×5 и 7×7 с конечным положительным радиусом в метрах. Платформа — `fake_maps`, расписание — `manual`. Для tenant `1` fixture разрешает компанию `42` и филиалы `101`, `102`, `103`.
+
+В PATCH передай версию, которую прочитал, и изменяемые поля. При изменении сетки передай оба поля `grid`. Успешная правка создаёт следующую версию. При совпадении конфигурации версия сохраняется. При `409` перечитай проект и примени правку к актуальной конфигурации. Чужой и отсутствующий проект дают одинаковый `404`. Ошибка формы или принадлежности филиала даёт `422`.
+
+Пример для PowerShell создаёт проект, читает его, меняет сетку и читает список проектов. Токен остаётся внутри процесса Python.
+
+```powershell
+@'
+import os
+
+import httpx2
+
+from apps.monolith.tracker_tokens import issue_tracker_token
+from apps.tracker_contract import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE
+
+token = issue_tracker_token(
+    tenant_id=1,
+    scopes=[PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE],
+    signing_key=os.environ["TRACKER_DEV_SIGNING_KEY"],
+)
+path = "/api/v1/projects"
+with httpx2.Client(
+    base_url="http://127.0.0.1:8000",
+    headers={"Authorization": f"Bearer {token}"},
+    timeout=5,
+    trust_env=False,
+) as client:
+    created = client.post(path, json={
+        "company_id": 42,
+        "location_ids": [101],
+        "keywords": [" coffee   nearby ", "takeaway coffee"],
+        "platforms": ["fake_maps"],
+        "grid": {"size": 5, "radius_m": 2000},
+    }).raise_for_status()
+    project_url = created.headers["Location"]
+    current = client.get(project_url).raise_for_status().json()
+    updated = client.patch(project_url, json={
+        "config_version": current["config_version"],
+        "grid": {"size": 7, "radius_m": 2000},
+    }).raise_for_status().json()
+    print(updated)
+    print(client.get(path).raise_for_status().json())
+'@ | docker compose exec -T tracker python -
+```
 
 ## Демо-данные и админка
 
@@ -130,9 +181,9 @@ Invoke-RestMethod "$base/api/v1/auth/logout" -Method Post -WebSession $positionS
 | `make migrate` | `docker compose exec -T monolith python -m apps.monolith.manage migrate` и `docker compose exec -T tracker python -m alembic upgrade head` |
 | `make test` | `docker compose run --build --rm -T --no-deps monolith python -m pytest` |
 | `make lint` | `docker compose run --build --rm -T --no-deps monolith ruff check apps tests` и `docker compose run --rm -T --no-deps monolith mypy` |
-| `make smoke` | `docker compose exec -T -e RUN_COMPOSE_TESTS=1 -e DJANGO_SETTINGS_MODULE=apps.monolith.config.settings monolith python -m pytest tests/test_compose.py` и `docker compose exec -T -e RUN_COMPOSE_TESTS=1 tracker python -m pytest tests/test_compose.py` |
+| `make smoke` | `docker compose exec -T -e RUN_COMPOSE_TESTS=1 -e DJANGO_SETTINGS_MODULE=apps.monolith.config.settings monolith python -m pytest tests/test_compose.py`, `docker compose exec -T -e RUN_COMPOSE_TESTS=1 tracker python -m pytest tests/test_compose.py` и `docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 tracker python -m pytest tests/test_tracker_projects.py` |
 
-`make test` проверяет HTTP-контракты, изоляцию каталога на SQLite в памяти, токены Tracker и границы транзакции. После `make up` и `make migrate` команда `make smoke` проверяет изоляцию баз, ревизию Alembic, HTTP-ответ Tracker и интерфейс RabbitMQ. При включённом dev-флаге добавляется сквозная проверка от входа в Django до ответа Tracker.
+`make test` проверяет HTTP-контракты, изоляцию каталога на SQLite в памяти, токены Tracker и границы транзакции. После `make up` и `make migrate` команда `make smoke` проверяет изоляцию баз, ревизию Alembic, HTTP-ответ Tracker и интерфейс RabbitMQ. Тесты проектов используют временные схемы PostgreSQL для проверки истории, конкурентной записи и миграций. При включённом dev-флаге добавляется сквозная проверка от входа в Django до ответа Tracker.
 
 В WSL с Windows Docker CLI можно передать `DOCKER=docker.exe`, например `make DOCKER=docker.exe up`.
 

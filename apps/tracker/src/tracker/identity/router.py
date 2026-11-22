@@ -6,19 +6,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.tracker_contract import INTERNAL_API_PREFIX, WHOAMI_SCOPE, Identity
 
-from .auth import ServicePrincipal, get_service_principal
-from .db import get_db
+from ..core.auth import ServicePrincipal, require_scope
+from ..core.db import get_db
 from .service import describe_identity
 
 router = APIRouter(prefix=INTERNAL_API_PREFIX)
-
-
-async def require_whoami_scope(
-    principal: Annotated[ServicePrincipal, Depends(get_service_principal)],
-) -> ServicePrincipal:
-    if WHOAMI_SCOPE not in principal.scopes:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Insufficient scope")
-    return principal
+require_whoami_scope = require_scope(WHOAMI_SCOPE)
 
 
 @router.get(

@@ -10,3 +10,4 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-install-project --no-cache
 COPY apps ./apps
 COPY tests ./tests
+COPY fixtures/companies.json ./fixtures/companies.json

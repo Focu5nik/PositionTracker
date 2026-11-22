@@ -2,11 +2,14 @@ from alembic import context
 from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
 
-from apps.tracker.src.tracker.db import database_url
+from apps.tracker.src.tracker.core.db import database_url
+from apps.tracker.src.tracker.projects.models import Base
 
 
 def run_migrations_offline() -> None:
-    context.configure(dialect_name="postgresql", literal_binds=True)
+    context.configure(
+        dialect_name="postgresql", literal_binds=True, target_metadata=Base.metadata
+    )
     with context.begin_transaction():
         context.run_migrations()
 
@@ -15,7 +18,7 @@ def run_migrations_online() -> None:
     engine = create_engine(database_url(), poolclass=NullPool, hide_parameters=True)
     try:
         with engine.connect() as connection:
-            context.configure(connection=connection)
+            context.configure(connection=connection, target_metadata=Base.metadata)
             with context.begin_transaction():
                 context.run_migrations()
     finally:

@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import TimeoutError
 
-from apps.tracker.src.tracker import service
+from apps.tracker.src.tracker.identity import service
 from apps.tracker.src.tracker.main import create_app
 
 PATH = "/internal/v1/whoami"

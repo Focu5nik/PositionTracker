@@ -2,7 +2,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.tracker_contract import Identity
 
-from .auth import ServicePrincipal
+from ..core.auth import ServicePrincipal
 from .repository import read_database_name
 
 

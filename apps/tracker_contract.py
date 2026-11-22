@@ -6,6 +6,8 @@ TRACKER_AUDIENCE = "positiontracker-tracker"
 MONOLITH_SERVICE = "positiontracker-monolith"
 INTERNAL_API_PREFIX = "/internal/v1"
 WHOAMI_SCOPE = "tracker:whoami"
+PROJECTS_READ_SCOPE = "tracker:projects:read"
+PROJECTS_WRITE_SCOPE = "tracker:projects:write"
 MAX_TENANT_ID = 2**63 - 1
 
 

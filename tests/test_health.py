@@ -7,7 +7,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import TimeoutError
 
 from apps.monolith.config import health
-from apps.tracker.src.tracker import main
+from apps.tracker.src.tracker.health import router as tracker_health
+from apps.tracker.src.tracker.main import app as tracker_app
 
 
 @pytest.fixture(params=["monolith", "tracker"])
@@ -19,8 +20,8 @@ def health_client(request, monkeypatch):
     else:
         request.getfixturevalue("tracker_db_env")
         probe = AsyncMock()
-        monkeypatch.setattr(main, "check_database", probe)
-        with TestClient(main.app) as client:
+        monkeypatch.setattr(tracker_health, "check_database", probe)
+        with TestClient(tracker_app) as client:
             yield client, probe, TimeoutError
 
 

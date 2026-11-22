@@ -1,3 +1,4 @@
+from collections.abc import Awaitable, Callable
 from typing import Annotated
 
 import jwt
@@ -32,10 +33,10 @@ async def get_service_principal(
         detail="Invalid or missing service token",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    if credentials is None:
+    key: str | None = request.app.state.dev_signing_key
+    if credentials is None or key is None:
         raise unauthorized
 
-    key: str = request.app.state.dev_signing_key
     try:
         claims = jwt.decode(
             credentials.credentials,
@@ -51,3 +52,16 @@ async def get_service_principal(
         return ServicePrincipal.model_validate(claims, strict=True)
     except jwt.InvalidTokenError, ValidationError, TypeError, OverflowError:
         raise unauthorized from None
+
+
+def require_scope(
+    scope: str,
+) -> Callable[[ServicePrincipal], Awaitable[ServicePrincipal]]:
+    async def check(
+        principal: Annotated[ServicePrincipal, Depends(get_service_principal)],
+    ) -> ServicePrincipal:
+        if scope not in principal.scopes:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Insufficient scope")
+        return principal
+
+    return check
