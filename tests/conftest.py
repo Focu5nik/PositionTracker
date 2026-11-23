@@ -16,7 +16,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 
 from apps.tracker.src.tracker.core.db import database_url
-from apps.tracker.src.tracker.main import create_app
 
 
 @pytest.fixture(scope="session")
@@ -64,6 +63,8 @@ def schema(monkeypatch):
 
 @pytest.fixture
 def database_client(schema, public_key_pem):
+    from apps.tracker.src.tracker.main import create_app
+
     with TestClient(
         create_app(public_key_pem=public_key_pem, enable_dev_whoami=False),
         backend_options={"loop_factory": asyncio.SelectorEventLoop},
