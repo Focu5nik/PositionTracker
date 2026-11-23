@@ -1,23 +1,19 @@
 import asyncio
 import json
-import os
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
 from alembic import command
-from alembic.config import Config
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
 
 from apps.monolith.tracker_tokens import issue_tracker_token
-from apps.tracker.src.tracker.core.db import database_url
 from apps.tracker.src.tracker.main import create_app
-from apps.tracker.src.tracker.projects import repository, service
+from apps.tracker.src.tracker.projects import PROJECTS_PATH, repository, service
 from apps.tracker.src.tracker.projects.location_reader import CatalogLocation
-from apps.tracker.src.tracker.projects.router import PROJECTS_PATH
 from apps.tracker.src.tracker.projects.schemas import MAX_KEYWORDS, ProjectCreate
 from apps.tracker_contract import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE
 
@@ -179,35 +175,6 @@ def test_fixture_coordinate_bounds(latitude, longitude, valid):
     else:
         with pytest.raises(ValidationError):
             CatalogLocation.model_validate(location)
-
-
-@pytest.fixture
-def schema(monkeypatch):
-    if os.getenv("RUN_TRACKER_DB_TESTS") != "1":
-        pytest.skip("requires PostgreSQL with permission to create a test schema")
-
-    name = f"test_projects_{uuid4().hex}"
-    engine = create_engine(database_url(), hide_parameters=True)
-    with engine.begin() as connection:
-        connection.exec_driver_sql(f"CREATE SCHEMA {name}")
-    monkeypatch.setenv("PGOPTIONS", f"-c search_path={name}")
-    config = Config(toml_file="pyproject.toml")
-    try:
-        command.upgrade(config, "head")
-        yield name, engine, config
-    finally:
-        with engine.begin() as connection:
-            connection.exec_driver_sql(f"DROP SCHEMA {name} CASCADE")
-        engine.dispose()
-
-
-@pytest.fixture
-def database_client(schema, public_key_pem):
-    with TestClient(
-        create_app(public_key_pem=public_key_pem, enable_dev_whoami=False),
-        backend_options={"loop_factory": asyncio.SelectorEventLoop},
-    ) as client:
-        yield client
 
 
 def post_project(client, headers, payload):

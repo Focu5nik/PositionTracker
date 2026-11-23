@@ -4,6 +4,7 @@ from sqlalchemy.pool import NullPool
 
 from apps.tracker.src.tracker.core.db import database_url
 from apps.tracker.src.tracker.projects.models import Base
+from apps.tracker.src.tracker.projects.runs import models as run_models  # noqa: F401
 
 
 def run_migrations_offline() -> None:

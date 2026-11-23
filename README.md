@@ -160,6 +160,22 @@ with httpx2.Client(
 
 Предпросмотр поддерживает переход через антимеридиан и оба полюса. В центральной точке сохраняются входные координаты. Для остальных точек долгота приводится к диапазону [−180°, 180°). На полюсе входная долгота задаёт ориентацию сетки. Запрос выполняется без обращения к БД. Ошибки авторизации, scope и входных данных дают `401`, `403` и `422` соответственно.
 
+## Ручной запуск мониторинга
+
+`POST /api/v1/projects/{id}/runs` требует сервисный токен со scope `tracker:projects:write` и один заголовок `Idempotency-Key`. Ключ чувствителен к регистру и содержит от 1 до 128 символов из `A–Z`, `a–z`, `0–9`, `.`, `_`, `~`, `-`. Отправь POST без тела. Для нового ключа Tracker фиксирует текущую версию проекта. Любое непустое тело, включая JSON с `config_version`, даёт `422`.
+
+После записи в PostgreSQL Tracker возвращает `202 Accepted` и `Location: /api/v1/runs/{run_id}`.
+
+```json
+{"run_id": "43471bb2-39a2-4e42-b51b-65b8703f7801", "status": "PENDING", "config_version": 1}
+```
+
+При повторе для того же проекта отправь исходный ключ. Tracker вернёт исходный запуск и его версию даже после PATCH проекта. Для нового запуска используй новый ключ. Если старый проект использует радиус вне диапазона 100–10 000 м, новый запуск вернёт `409` до правки сетки через PATCH.
+
+`GET /api/v1/runs/{run_id}` требует scope `tracker:projects:read` и возвращает `200` со статусом `PENDING`, временем приёма и полем `config` из закреплённой версии. В `config` входят ID компании, фразы, филиалы с координатами центров и ID целевых карточек, параметры сетки, платформа и расписание. Геоточки будет материализовать Planner при создании проверок. У `started_at` и `finished_at` начальное значение `null`. Отсутствующие и чужие проекты и запуски возвращают `404`.
+
+Перед использованием маршрутов примени `python -m alembic upgrade head` в окружении Tracker. Миграция `0003` создаёт `tracking_runs` со ссылкой на версию проекта. Откат `python -m alembic downgrade 0002` удаляет сохранённые запуски. Если в одноразовой локальной БД уже применялась черновая `0003` с JSONB, откати её до `0002` и примени новую `0003`. Для БД, где эти запуски нужно сохранить, потребуется отдельная миграция данных.
+
 ## Демо-данные и админка
 
 После `migrate` создай данные Coffee Demo и отдельного администратора Django.
@@ -210,9 +226,9 @@ Invoke-RestMethod "$base/api/v1/auth/logout" -Method Post -WebSession $positionS
 | `make migrate` | `docker compose exec -T monolith python -m apps.monolith.manage migrate` и `docker compose exec -T tracker python -m alembic upgrade head` |
 | `make test` | `docker compose run --build --rm -T --no-deps -e TRACKER_ENABLE_DEV_WHOAMI=0 monolith python -m pytest` |
 | `make lint` | `docker compose run --build --rm -T --no-deps monolith ruff check apps tests` и `docker compose run --rm -T --no-deps monolith mypy` |
-| `make smoke` | `docker compose exec -T -e RUN_COMPOSE_TESTS=1 -e DJANGO_SETTINGS_MODULE=apps.monolith.config.settings monolith python -m pytest tests/test_compose.py`, `docker compose exec -T -e RUN_COMPOSE_TESTS=1 tracker python -m pytest tests/test_compose.py` и `docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 tracker python -m pytest tests/test_tracker_projects.py` |
+| `make smoke` | `docker compose exec -T -e RUN_COMPOSE_TESTS=1 -e DJANGO_SETTINGS_MODULE=apps.monolith.config.settings monolith python -m pytest tests/test_compose.py`, `docker compose exec -T -e RUN_COMPOSE_TESTS=1 tracker python -m pytest tests/test_compose.py` и `docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 tracker python -m pytest tests/test_tracker_projects.py tests/test_tracker_runs.py` |
 
-`make test` проверяет HTTP-контракты, изоляцию каталога на SQLite в памяти, токены Tracker и границы транзакции. После `make up` и `make migrate` команда `make smoke` проверяет изоляцию баз, ревизию Alembic, HTTP-ответ Tracker и интерфейс RabbitMQ. Тесты проектов используют временные схемы PostgreSQL для проверки истории, конкурентной записи и миграций. При включённом dev-флаге добавляется сквозная проверка от входа в Django до ответа Tracker.
+`make test` проверяет HTTP-контракты, изоляцию каталога на SQLite в памяти, токены Tracker и границы транзакции. После `make up` и `make migrate` команда `make smoke` проверяет изоляцию баз, ревизию Alembic, HTTP-ответ Tracker и интерфейс RabbitMQ. Тесты проектов и запусков используют временные схемы PostgreSQL для проверки версий, конкурентной записи, повторов и миграций. При включённом dev-флаге добавляется сквозная проверка от входа в Django до ответа Tracker.
 
 В WSL с Windows Docker CLI можно передать `DOCKER=docker.exe`, например `make DOCKER=docker.exe up`.
 

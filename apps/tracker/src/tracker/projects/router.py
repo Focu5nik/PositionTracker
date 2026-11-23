@@ -9,17 +9,17 @@ from apps.tracker_contract import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE
 
 from ..core.auth import ServicePrincipal, require_scope
 from ..core.db import get_db
-from . import service
+from . import PROJECTS_PATH, service
 from .location_reader import (
     MonolithLocationReader,
     UnknownProjectLocation,
     get_location_reader,
 )
 from .repository import ProjectNotFound
+from .runs.router import router as runs_router
 from .schemas import ProjectCreate, ProjectPatch, ProjectRead
 from .service import ProjectVersionConflict
 
-PROJECTS_PATH = "/api/v1/projects"
 router = APIRouter(
     prefix=PROJECTS_PATH,
     tags=["projects"],
@@ -106,6 +106,7 @@ async def project_version_conflict(request: Request, exc: Exception) -> JSONResp
 
 def register_projects(app: FastAPI) -> None:
     app.include_router(router)
+    app.include_router(runs_router)
     app.add_exception_handler(ProjectNotFound, project_not_found)
     app.add_exception_handler(UnknownProjectLocation, invalid_project_location)
     app.add_exception_handler(ProjectVersionConflict, project_version_conflict)

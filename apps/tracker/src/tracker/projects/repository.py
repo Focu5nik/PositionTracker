@@ -36,18 +36,15 @@ async def get_project(
 
 
 async def get_version(
-    session: AsyncSession, project: TrackingProject
+    session: AsyncSession, project: TrackingProject, *, load_content: bool = True
 ) -> ProjectConfigVersion:
-    return (
-        await session.scalars(
-            select(ProjectConfigVersion)
-            .where(
-                ProjectConfigVersion.project_id == project.id,
-                ProjectConfigVersion.version == project.config_version,
-            )
-            .options(*VERSION_CONTENT)
-        )
-    ).one()
+    query = select(ProjectConfigVersion).where(
+        ProjectConfigVersion.project_id == project.id,
+        ProjectConfigVersion.version == project.config_version,
+    )
+    if load_content:
+        query = query.options(*VERSION_CONTENT)
+    return (await session.scalars(query)).one()
 
 
 async def list_projects(session: AsyncSession, tenant_id: int) -> list[TrackingProject]:
