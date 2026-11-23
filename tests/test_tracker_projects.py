@@ -82,10 +82,12 @@ def test_scope_is_required(client, private_key_pem, payload, method, suffix, sco
         {"location_ids": [101, 101]},
         {"location_ids": ["101"]},
         {"company_id": 2**63},
-        {"grid": {"size": 4, "radius_m": 1}},
-        {"grid": {"size": "5", "radius_m": 1}},
+        {"grid": {"size": 4, "radius_m": 100}},
+        {"grid": {"size": "5", "radius_m": 100}},
         {"grid": {"size": 3, "radius_m": 0}},
         {"grid": {"size": 7, "radius_m": True}},
+        {"grid": {"size": 7, "radius_m": 99.999}},
+        {"grid": {"size": 7, "radius_m": 10_000.001}},
         {"platforms": ["legacy_maps"]},
         {"platforms": ["fake_maps", "fake_maps"]},
         {"schedule": {"mode": "daily"}},
@@ -115,6 +117,8 @@ def test_nonfinite_radius_is_unprocessable(client, headers, payload):
         {"config_version": 0},
         {"config_version": 1, "grid": None},
         {"config_version": 1, "company_id": 42},
+        {"config_version": 1, "grid": {"size": 5, "radius_m": 99.999}},
+        {"config_version": 1, "grid": {"size": 5, "radius_m": 10_000.001}},
     ],
 )
 def test_invalid_patch_input(client, headers, patch):
@@ -138,16 +142,17 @@ def test_catalog_fixture_checks_company_and_tenant(client, private_key_pem, head
 
 
 @pytest.mark.parametrize("size", [3, 5, 7])
-def test_grid_and_keyword_limits_accept_boundaries(payload, size):
+@pytest.mark.parametrize("radius_m", [100, 10_000])
+def test_grid_and_keyword_limits_accept_boundaries(payload, size, radius_m):
     data = ProjectCreate.model_validate(
         payload
         | {
-            "grid": {"size": size, "radius_m": 0.5},
+            "grid": {"size": size, "radius_m": radius_m},
             "keywords": ["x" * 200]
             + [str(number) for number in range(MAX_KEYWORDS - 1)],
         }
     )
-    assert data.grid.radius_m == 0.5
+    assert data.grid.radius_m == radius_m
     assert len(data.keywords) == MAX_KEYWORDS
 
 
@@ -333,6 +338,51 @@ def test_patch_preserves_snapshots_and_invalid_requests_leave_no_rows(
             (1, 101, 55.7558, 37.6176, "fake_place_101", 1),
             (2, 103, 55.7317, 37.6055, "fake_place_103", 1),
         ]
+
+
+@pytest.mark.parametrize(("old_radius", "new_radius"), [(99, 100), (10_001, 10_000)])
+def test_legacy_radius_remains_readable_and_can_be_replaced(
+    database_client, schema, headers, payload, old_radius, new_radius
+):
+    name, engine, _ = schema
+    path, project = post_project(database_client, headers, payload)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                f"UPDATE {name}.project_config_versions "
+                "SET radius_m = :radius WHERE project_id = :project_id"
+            ),
+            {"project_id": project["id"], "radius": old_radius},
+        )
+    legacy = project | {"grid": {"size": 5, "radius_m": old_radius}}
+    assert database_client.get(path, headers=headers).json() == legacy
+    assert database_client.get(PROJECTS_PATH, headers=headers).json() == [legacy]
+
+    updated = database_client.patch(
+        path, headers=headers, json={"config_version": 1, "keywords": ["чай"]}
+    )
+    assert updated.status_code == 200
+    assert updated.json() == legacy | {"keywords": ["чай"], "config_version": 2}
+
+    grid = {"size": 5, "radius_m": new_radius}
+    repaired = database_client.patch(
+        path, headers=headers, json={"config_version": 2, "grid": grid}
+    )
+    assert repaired.status_code == 200
+    assert repaired.json() == updated.json() | {"grid": grid, "config_version": 3}
+    repeat = database_client.patch(
+        path, headers=headers, json={"config_version": 3, "grid": grid}
+    )
+    assert repeat.status_code == 200
+    assert repeat.json() == repaired.json()
+
+    with engine.connect() as connection:
+        assert connection.execute(
+            text(
+                f"SELECT version, radius_m FROM {name}.project_config_versions "
+                "ORDER BY version"
+            )
+        ).all() == [(1, old_radius), (2, old_radius), (3, new_radius)]
 
 
 def test_concurrent_patch_conflicts_then_can_retry(

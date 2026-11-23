@@ -12,6 +12,7 @@ from apps.tracker_contract import MIN_RSA_KEY_BITS
 
 from .core.db import database_url
 from .core.errors import register_error_handlers
+from .grids.router import router as grids_router
 from .health.router import router as health_router
 from .identity.router import router as identity_router
 from .projects.router import register_projects
@@ -46,6 +47,7 @@ def create_app(
         if enable_dev_whoami:
             app.include_router(identity_router)
     app.state.tracker_public_key = public_key
+    app.include_router(grids_router)
     register_projects(app)
     register_error_handlers(app)
     return app

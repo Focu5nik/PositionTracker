@@ -7,6 +7,7 @@ dependencies = [
     "django==5.2.19",
     "djangorestframework==3.18.3",
     "fastapi==0.163.1",
+    "geographiclib==2.1",
     "httpx2==2.16.2",
     "psycopg[binary]==3.3.9",
     "pydantic==2.14.3",
@@ -41,6 +42,10 @@ select = ["E4", "E7", "E9", "F", "I"]
 files = ["apps"]
 strict = true
 explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = ["geographiclib.geodesic"]
+ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = ["django", "django.*", "rest_framework", "rest_framework.*"]

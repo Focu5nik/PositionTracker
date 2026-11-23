@@ -8,11 +8,12 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
-    field_validator,
     with_config,
 )
 
 from apps.tracker_contract import MAX_TENANT_ID
+
+from ..domain.grid import MAX_RADIUS_M, MIN_RADIUS_M, validate_grid_size
 
 MAX_KEYWORDS = 50
 CatalogId = Annotated[int, Field(strict=True, gt=0, le=MAX_TENANT_ID)]
@@ -56,15 +57,14 @@ Platforms = Annotated[list[Platform], Field(min_length=1, max_length=1)]
 
 class Grid(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    size: Annotated[int, Field(strict=True)]
+    size: Annotated[int, Field(strict=True), AfterValidator(validate_grid_size)]
     radius_m: Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
 
-    @field_validator("size")
-    @classmethod
-    def validate_size(cls, value: int) -> int:
-        if value not in (3, 5, 7):
-            raise ValueError("Grid size must be 3, 5 or 7")
-        return value
+
+class GridWrite(Grid):
+    radius_m: Annotated[
+        float, Field(strict=True, ge=MIN_RADIUS_M, le=MAX_RADIUS_M, allow_inf_nan=False)
+    ]
 
 
 class ManualSchedule(BaseModel):
@@ -83,6 +83,7 @@ class ProjectConfig(BaseModel):
 
 class ProjectCreate(ProjectConfig):
     company_id: CatalogId
+    grid: GridWrite
 
 
 @with_config(ConfigDict(extra="forbid"))
@@ -91,11 +92,12 @@ class ProjectPatch(TypedDict):
     location_ids: NotRequired[LocationIds]
     keywords: NotRequired[Keywords]
     platforms: NotRequired[Platforms]
-    grid: NotRequired[Grid]
+    grid: NotRequired[GridWrite]
     schedule: NotRequired[ManualSchedule]
 
 
-class ProjectRead(ProjectCreate):
+class ProjectRead(ProjectConfig):
+    company_id: CatalogId
     id: UUID
     tenant_id: CatalogId
     config_version: CatalogId

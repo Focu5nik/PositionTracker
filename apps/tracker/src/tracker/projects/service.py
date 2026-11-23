@@ -126,11 +126,12 @@ async def update_project(
 
         snapshot = await repository.get_version(session, project)
         current = snapshot_config(snapshot)
+        grid = patch.get("grid", current.grid)
         config = ProjectConfig(
             location_ids=patch.get("location_ids", current.location_ids),
             keywords=patch.get("keywords", current.keywords),
             platforms=patch.get("platforms", current.platforms),
-            grid=patch.get("grid", current.grid),
+            grid=Grid(size=grid.size, radius_m=grid.radius_m),
             schedule=patch.get("schedule", current.schedule),
         )
         if config != current:
