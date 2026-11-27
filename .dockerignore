@@ -8,3 +8,4 @@
 !tests/**/*.py
 !fixtures/
 !fixtures/companies.json
+!fixtures/fake_provider_results.json

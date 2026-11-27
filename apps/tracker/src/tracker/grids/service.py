@@ -23,6 +23,18 @@ class GridKey:
     geometry_version: int
 
 
+async def read_point_coordinates(
+    session: AsyncSession, grid_id: UUID, row_no: int, col_no: int
+) -> tuple[float, float]:
+    result = await session.execute(
+        select(GeoPoint.latitude, GeoPoint.longitude).filter_by(
+            grid_id=grid_id, row_no=row_no, col_no=col_no
+        )
+    )
+    latitude, longitude = result.one()
+    return latitude, longitude
+
+
 async def ensure_grid(session: AsyncSession, key: GridKey) -> UUID:
     fields = asdict(key)
     lookup = select(LocationGrid.id).filter_by(**fields)

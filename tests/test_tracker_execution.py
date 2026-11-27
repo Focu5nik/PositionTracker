@@ -1,0 +1,287 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Barrier
+from uuid import UUID, uuid4
+
+import pytest
+from alembic import command as migrations
+from sqlalchemy import inspect
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from apps.tracker.src.tracker.core.db import database_url
+from apps.tracker.src.tracker.jobs.execution import CheckNotFound, execute_check
+from apps.tracker.src.tracker.jobs.provider import FakeProvider, TemporaryProviderError
+from apps.tracker.src.tracker.jobs.ranking import PositionOutcome
+from apps.tracker_contract import PROJECTS_READ_SCOPE, RUNS_WRITE_SCOPE
+
+from .test_tracker_projects import authorization, post_project
+from .test_tracker_provider import FIXTURE, OBSERVED_AT
+from .test_tracker_runs import command, plan, query, run_async, submit
+
+
+@pytest.fixture
+def planned_demo(database_client, project_headers, project_payload, private_key_pem):
+    catalogs = ["fake_maps", "fake_directory", "fake_catalog_3"]
+    projects = {
+        catalog: post_project(
+            database_client, project_headers,
+            project_payload | {
+                "catalog_code": catalog,
+                "keywords": FIXTURE["project"]["keywords"],
+            },
+        )[0]
+        for catalog in catalogs
+    }
+    headers = authorization(private_key_pem, RUNS_WRITE_SCOPE, PROJECTS_READ_SCOPE)
+    payload = command(catalogs)
+    for location in payload["locations"]:
+        location["listings"]["fake_maps"] = f"fake_place_{location['location_id']}"
+    response = submit(database_client, headers, payload)
+    assert response.status_code == 202, response.text
+    runs = {row["catalog_code"]: row["run_id"] for row in response.json()["runs"]}
+    assert [row.check_count for row in run_async(plan(*runs.values()))] == [150] * 3
+    return projects, headers, payload, runs
+
+
+def get_check(schema, run_id, case):
+    [row] = query(
+        schema,
+        """SELECT job.id, point.latitude, point.longitude
+        FROM check_jobs AS job
+        JOIN project_keywords AS keyword ON keyword.id = job.keyword_id
+        JOIN geo_points AS point USING (grid_id, row_no, col_no)
+        WHERE job.run_id = :run_id AND job.location_id = :location_id
+            AND keyword.text = :keyword AND job.row_no = :row AND job.col_no = :col""",
+        {"run_id": run_id, **case},
+    )
+    return row
+
+
+@pytest.fixture
+def maps_check(schema, planned_demo):
+    run_id = planned_demo[3]["fake_maps"]
+    return run_id, get_check(schema, run_id, FIXTURE["cases"][0]).id
+
+
+class RecordingProvider:
+    def __init__(self, adapter, *, before_search=None):
+        self.adapter = adapter
+        self.before_search = before_search
+        self.requests = []
+
+    def search(self, request):
+        self.requests.append(request)
+        if self.before_search is not None:
+            self.before_search()
+        return self.adapter.search(request)
+
+
+async def execute(*check_ids, provider):
+    engine = create_async_engine(database_url(), hide_parameters=True)
+    try:
+        async with async_sessionmaker(engine)() as session:
+            def assert_outside_transaction():
+                assert not session.in_transaction()
+
+            adapter = RecordingProvider(provider, before_search=assert_outside_transaction)
+            return [await execute_check(session, check_id, adapter) for check_id in check_ids]
+    finally:
+        await engine.dispose()
+
+
+def persisted_check(schema, check_id):
+    [row] = query(
+        schema,
+        """SELECT job.run_id, job.status, observation.check_id, observation.outcome,
+            observation.rank, observation.observed_at
+        FROM check_jobs AS job LEFT JOIN position_observations AS observation
+            ON observation.check_id = job.id WHERE job.id = :id""",
+        {"id": check_id},
+    )
+    return row
+
+
+def test_executes_fixture_checks_and_persists_expected_statistics(schema, planned_demo):
+    run_id = planned_demo[3]["fake_maps"]
+    cases = FIXTURE["cases"]
+    jobs = [get_check(schema, run_id, case) for case in cases]
+    provider = RecordingProvider(FakeProvider(clock=lambda: OBSERVED_AT))
+    observations = run_async(execute(*(job.id for job in jobs), provider=provider))
+    assert len(observations) == len(cases) == len(provider.requests)
+    for job, case, observation, request in zip(jobs, cases, observations, provider.requests):
+        assert request.top_n == FIXTURE["top_n"]
+        assert (request.latitude, request.longitude) == (job.latitude, job.longitude)
+        assert observation.check_id == job.id
+        assert observation.tenant_id == 1
+        assert observation.result_version == 1
+        assert observation.source_method == "fake_fixture"
+        assert observation.observed_at == OBSERVED_AT
+        assert {"outcome": observation.outcome, "rank": observation.rank} == case["expected"]
+        row = persisted_check(schema, job.id)
+        assert row.run_id == UUID(run_id)
+        assert (row.status, row.outcome, row.rank) == (
+            "SUCCEEDED", observation.outcome, observation.rank
+        )
+
+    [summary] = query(
+        schema,
+        """SELECT count(*) AS total_checks,
+            count(*) FILTER (WHERE status = 'SUCCEEDED') AS succeeded_checks,
+            count(*) FILTER (WHERE status = 'FAILED') AS failed_checks,
+            count(*) FILTER (WHERE outcome IN ('FOUND', 'NOT_FOUND')) AS valid_checks,
+            count(*) FILTER (WHERE outcome IN ('NO_DATA', 'AMBIGUOUS')) AS data_quality_excluded,
+            round(100.0 * count(*) FILTER (WHERE outcome IN ('FOUND', 'NOT_FOUND'))
+                / count(*), 2) AS coverage_pct,
+            round(avg(rank), 4) AS avg_found_rank,
+            round(100.0 * count(*) FILTER (WHERE rank <= 3)
+                / count(*) FILTER (WHERE outcome IN ('FOUND', 'NOT_FOUND')), 2) AS top3_pct,
+            round(100.0 * count(*) FILTER (WHERE rank <= 10)
+                / count(*) FILTER (WHERE outcome IN ('FOUND', 'NOT_FOUND')), 2) AS top10_pct
+        FROM check_jobs AS job JOIN position_observations AS observation
+            ON observation.check_id = job.id WHERE job.run_id = :run_id""",
+        {"run_id": run_id},
+    )
+    expected = FIXTURE["expected_summary"]["explicit_cases"]
+    assert {name: float(value) for name, value in summary.items()} == expected
+    [run] = query(schema, "SELECT status FROM tracking_runs WHERE id = :id", {"id": run_id})
+    assert run.status == "RUNNING"
+
+
+def test_uses_pinned_inputs_and_fallback_for_other_catalogs(
+    database_client, project_headers, schema, planned_demo, maps_check
+):
+    projects, headers, payload, runs = planned_demo
+    _, check_id = maps_check
+    response = database_client.patch(
+        projects["fake_maps"], json={"config_version": 1, "keywords": ["new keyword"]},
+        headers=project_headers,
+    )
+    assert response.status_code == 200, response.text
+    payload["locations"][0]["listings"]["fake_maps"] = "replacement"
+    assert submit(database_client, headers, payload, "replacement").status_code == 202
+
+    provider = RecordingProvider(FakeProvider())
+    other_checks = [
+        get_check(schema, runs[catalog], FIXTURE["cases"][0]).id
+        for catalog in ("fake_directory", "fake_catalog_3")
+    ]
+    observations = run_async(execute(check_id, *other_checks, provider=provider))
+    assert [row.rank for row in observations] == [2, 5, 5]
+    assert [request.target_place_id for request in provider.requests] == [
+        "fake_place_101", "fake_directory_101", "fake_catalog_3_101",
+    ]
+    assert [request.keyword for request in provider.requests] == [FIXTURE["cases"][0]["keyword"]] * 3
+    assert [request.catalog_code for request in provider.requests] == [
+        "fake_maps", "fake_directory", "fake_catalog_3",
+    ]
+
+
+def test_temporary_failure_leaves_pending_then_retry_and_repeat_succeed(schema, maps_check):
+    _, check_id = maps_check
+    failing = RecordingProvider(FakeProvider(temporary_failure_case="found_rank_2"))
+    with pytest.raises(CheckNotFound):
+        run_async(execute(uuid4(), provider=failing))
+    assert not failing.requests
+    with pytest.raises(TemporaryProviderError):
+        run_async(execute(check_id, provider=failing))
+    row = persisted_check(schema, check_id)
+    assert (row.status, row.check_id) == ("PENDING", None)
+
+    provider = RecordingProvider(FakeProvider(clock=lambda: OBSERVED_AT))
+    first, repeated = run_async(execute(check_id, check_id, provider=provider))
+    assert len(provider.requests) == 1
+    assert first.check_id == repeated.check_id == check_id
+    assert first.rank == repeated.rank == 2
+    assert first.observed_at == repeated.observed_at == OBSERVED_AT
+
+
+def test_concurrent_execution_returns_one_canonical_observation(schema, maps_check):
+    _, check_id = maps_check
+    ready = Barrier(2)
+
+    def finish(offset):
+        provider = RecordingProvider(
+            FakeProvider(clock=lambda: OBSERVED_AT + timedelta(seconds=offset)),
+            before_search=lambda: ready.wait(timeout=8),
+        )
+        [result] = run_async(execute(check_id, provider=provider))
+        assert len(provider.requests) == 1
+        return result
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(finish, offset) for offset in (1, 2)]
+        first, second = [future.result(timeout=15) for future in futures]
+    row = persisted_check(schema, check_id)
+    assert row.status == "SUCCEEDED"
+    assert row.check_id == first.check_id == second.check_id == check_id
+    assert row.observed_at == first.observed_at == second.observed_at
+
+
+def test_failed_commit_rolls_back_success_and_observation(schema, maps_check):
+    _, check_id = maps_check
+    query(schema, """CREATE FUNCTION fail_observation_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'simulated observation commit failure'; END $$;
+    """)
+    query(schema, """CREATE CONSTRAINT TRIGGER fail_observation_commit
+        AFTER INSERT ON position_observations DEFERRABLE INITIALLY DEFERRED
+        FOR EACH ROW EXECUTE FUNCTION fail_observation_commit()
+    """)
+    with pytest.raises(DBAPIError, match="simulated observation commit failure"):
+        run_async(execute(check_id, provider=FakeProvider()))
+    row = persisted_check(schema, check_id)
+    assert (row.status, row.check_id) == ("PENDING", None)
+
+
+@pytest.mark.parametrize("outcome,rank", [("FOUND", None), ("FOUND", 0), ("NO_DATA", 1)])
+def test_database_rejects_inconsistent_rank(schema, maps_check, outcome, rank):
+    _, check_id = maps_check
+    with pytest.raises(IntegrityError, match="ck_position_observation_outcome_rank"):
+        query(schema, """INSERT INTO position_observations
+            (check_id, tenant_id, outcome, rank, observed_at, source_method)
+            VALUES (:check_id, 1, :outcome, :rank, :observed_at, 'test')
+        """, dict(check_id=check_id, outcome=outcome, rank=rank, observed_at=OBSERVED_AT))
+
+
+def test_observation_migration_round_trip_on_populated_v07(schema, maps_check):
+    _, check_id = maps_check
+    _, engine, config = schema
+    migrations.downgrade(config, "0004")
+    [job] = query(schema, "SELECT status FROM check_jobs WHERE id = :id", {"id": check_id})
+    assert job.status == "PENDING"
+    with pytest.raises(IntegrityError, match="ck_job_status"):
+        query(schema, "UPDATE check_jobs SET status = 'SUCCEEDED' WHERE id = :id", {"id": check_id})
+    migrations.upgrade(config, "head")
+    assert persisted_check(schema, check_id).status == "PENDING"
+    columns = inspect(engine).get_columns("position_observations")
+    assert "run_id" not in {column["name"] for column in columns}
+    migrations.check(config)
+    [observation] = run_async(execute(check_id, provider=FakeProvider()))
+    assert observation.outcome == PositionOutcome.FOUND
+    with pytest.raises(DBAPIError, match="v0.8 downgrade requires no observations"):
+        migrations.downgrade(config, "0004")
+    [revision] = query(schema, "SELECT version_num FROM alembic_version")
+    assert revision.version_num == "0006"
+    assert persisted_check(schema, check_id).status == "SUCCEEDED"
+
+
+def test_observation_run_column_round_trip_preserves_existing_results(schema, maps_check):
+    run_id, check_id = maps_check
+    _, _, config = schema
+    [original] = run_async(execute(check_id, provider=FakeProvider(clock=lambda: OBSERVED_AT)))
+
+    migrations.downgrade(config, "0005")
+    [legacy] = query(
+        schema,
+        "SELECT run_id FROM position_observations WHERE check_id = :id",
+        {"id": check_id},
+    )
+    assert legacy.run_id == UUID(run_id)
+
+    migrations.upgrade(config, "head")
+    [restored] = run_async(execute(check_id, provider=FakeProvider()))
+    assert restored.check_id == original.check_id == check_id
+    assert (restored.outcome, restored.rank, restored.observed_at) == (
+        original.outcome, original.rank, original.observed_at
+    )
+    assert persisted_check(schema, check_id).run_id == UUID(run_id)

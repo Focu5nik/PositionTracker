@@ -87,6 +87,12 @@ with urlopen(request, timeout=5) as response:
 
 Ответ содержит `service`, `tenant_id`, `scopes` и имя подключённой базы `database`.
 
+## Переход на v0.8
+
+Пересобери образ командой `docker compose up --build --wait` и примени `docker compose exec -T tracker python -m alembic upgrade head`. Ревизия `0005` добавляет наблюдения и статус `SUCCEEDED` для заданий поверх `0004` с существующими проектами, запусками и заданиями. Ревизия `0006` удаляет копию `run_id` из наблюдений, сохраняя связь с запуском через задание. Откат до `0005` восстанавливает столбец из заданий. Откат до `0004` доступен до появления наблюдений или заданий `SUCCEEDED`. [ADR-0014](docs/adr/0014-check-execution.md)
+
+Внутренний сервис `execute_check` может выполнить одно запланированное задание. Для проверки 10 эталонных выдач на PostgreSQL запусти `docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 tracker python -m pytest tests/test_tracker_execution.py`.
+
 ## Переход на v0.7
 
 Django `catalog.0002_location_listings` переносит старые карточки в `fake_maps`. Существующий GET сохраняет поле `fake_external_place_id` и возвращает `null` при отсутствии такой карточки. `migrate catalog 0001` требует по одной карточке `fake_maps` на филиал и останавливается, если есть привязки других каталогов.
@@ -259,7 +265,7 @@ Invoke-RestMethod "$base/api/v1/auth/logout" -Method Post -WebSession $positionS
 | `make migrate` | `docker compose exec -T monolith python -m apps.monolith.manage migrate` и `docker compose exec -T tracker python -m alembic upgrade head` |
 | `make test` | `docker compose run --build --rm -T --no-deps -e TRACKER_ENABLE_DEV_WHOAMI=0 monolith python -m pytest` |
 | `make lint` | `docker compose run --build --rm -T --no-deps monolith ruff check apps tests` и `docker compose run --rm -T --no-deps monolith mypy` |
-| `make smoke` | `docker compose exec -T -e RUN_COMPOSE_TESTS=1 -e DJANGO_SETTINGS_MODULE=apps.monolith.config.settings monolith python -m pytest tests/test_compose.py`, `docker compose exec -T -e RUN_COMPOSE_TESTS=1 tracker python -m pytest tests/test_compose.py` и `docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 tracker python -m pytest tests/test_tracker_projects.py tests/test_tracker_runs.py tests/test_catalog_migrations.py tests/test_run_integration.py` |
+| `make smoke` | `docker compose exec -T -e RUN_COMPOSE_TESTS=1 -e DJANGO_SETTINGS_MODULE=apps.monolith.config.settings monolith python -m pytest tests/test_compose.py`, `docker compose exec -T -e RUN_COMPOSE_TESTS=1 tracker python -m pytest tests/test_compose.py` и `docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 tracker python -m pytest tests/test_tracker_projects.py tests/test_tracker_runs.py tests/test_catalog_migrations.py tests/test_run_integration.py tests/test_tracker_execution.py` |
 
 `make test` проверяет HTTP-контракты, изоляцию каталога на SQLite в памяти, токены Tracker и границы транзакции. После `make up` и `make migrate` команда `make smoke` проверяет изоляцию баз, ревизию Alembic, HTTP-ответ Tracker и интерфейс RabbitMQ. Тесты проектов и запусков используют временные схемы PostgreSQL для проверки версий, конкурентной записи, повторов и миграций. Сквозной тест запускает Django → Tracker по HTTP → Planner CLI на временной схеме Tracker PostgreSQL. Для проверки Django на PostgreSQL вне Compose передай `RUN_DJANGO_DB_TESTS=1` и `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, при необходимости `DB_PORT`. Тестовый пользователь Django должен иметь право создать отдельную тестовую БД. Для Tracker передай `RUN_TRACKER_DB_TESTS=1` и параметры `TRACKER_DB_*`. При включённом dev-флаге smoke также проверяет `whoami`.
 

@@ -1,8 +1,11 @@
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    DateTime,
+    ForeignKey,
     ForeignKeyConstraint,
     String,
     UniqueConstraint,
@@ -47,7 +50,7 @@ class CheckJob(Base):
             ["geo_points.grid_id", "geo_points.row_no", "geo_points.col_no"],
             name="fk_job_geo_point",
         ),
-        CheckConstraint("status = 'PENDING'", name="ck_job_status"),
+        CheckConstraint("status IN ('PENDING', 'SUCCEEDED')", name="ck_job_status"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -59,3 +62,22 @@ class CheckJob(Base):
     row_no: Mapped[int]
     col_no: Mapped[int]
     status: Mapped[str] = mapped_column(String(16))
+
+
+class PositionObservation(Base):
+    __tablename__ = "position_observations"
+    __table_args__ = (
+        CheckConstraint(
+            "(outcome = 'FOUND' AND rank IS NOT NULL AND rank >= 1) OR "
+            "(outcome IN ('NOT_FOUND', 'NO_DATA', 'AMBIGUOUS') AND rank IS NULL)",
+            name="ck_position_observation_outcome_rank",
+        ),
+    )
+
+    check_id: Mapped[UUID] = mapped_column(ForeignKey("check_jobs.id"), primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(BigInteger)
+    result_version: Mapped[int] = mapped_column(server_default="1")
+    outcome: Mapped[str] = mapped_column(String(16))
+    rank: Mapped[int | None]
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    source_method: Mapped[str] = mapped_column(String(64))

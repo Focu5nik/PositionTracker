@@ -12,3 +12,4 @@ RUN uv sync --locked --no-install-project --no-cache
 COPY apps ./apps
 COPY tests ./tests
 COPY fixtures/companies.json ./fixtures/companies.json
+COPY fixtures/fake_provider_results.json ./fixtures/fake_provider_results.json
