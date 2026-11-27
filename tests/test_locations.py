@@ -1,15 +1,23 @@
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from threading import Barrier
 
 import pytest
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, connections, transaction
 from django.test import Client
 from django.urls import reverse
 from rest_framework.test import APIClient
 
-from apps.monolith.catalog.models import Company, Location, Membership, Tenant
+from apps.monolith.catalog.models import (
+    Company,
+    Location,
+    LocationListing,
+    Membership,
+    Tenant,
+)
 
 pytestmark = pytest.mark.django_db
 BROWSER_ACCEPT = "text/html,application/xhtml+xml,*/*;q=0.8"
@@ -26,15 +34,18 @@ def locations():
     for name in ("Own", "Foreign"):
         tenant = Tenant.objects.create(name=name)
         company = Company.objects.create(tenant=tenant, name=name)
-        branches.append(
-            Location.objects.create(
-                company=company,
-                name=f"{name} branch",
-                latitude=Decimal("55.755800"),
-                longitude=Decimal("37.617600"),
-                fake_external_place_id="fake_place_101",
-            )
+        location = Location.objects.create(
+            company=company,
+            name=f"{name} branch",
+            latitude=Decimal("55.755800"),
+            longitude=Decimal("37.617600"),
         )
+        LocationListing.objects.create(
+            location=location,
+            catalog_code="fake_maps",
+            external_place_id="fake_place_101",
+        )
+        branches.append(location)
     return branches
 
 
@@ -66,7 +77,6 @@ def test_lists_only_the_requested_company_locations(reader, locations):
         name="Other branch",
         latitude=0,
         longitude=0,
-        fake_external_place_id="fake_place_other",
     )
 
     response = reader.get(locations_url(own.company_id))
@@ -86,7 +96,7 @@ def test_reads_own_location_with_session(reader, locations):
         "name": own.name,
         "latitude": "55.755800",
         "longitude": "37.617600",
-        "fake_external_place_id": own.fake_external_place_id,
+        "fake_external_place_id": "fake_place_101",
         "version": 1,
         "is_active": True,
     }
@@ -257,11 +267,53 @@ def test_membership_is_unique_per_user_and_tenant(reader, user, locations):
 
 def test_fake_place_id_is_unique_within_a_company(locations):
     own, _ = locations
-    with pytest.raises(IntegrityError), transaction.atomic():
-        Location.objects.create(
-            company=own.company,
-            name="Duplicate branch",
-            latitude=0,
-            longitude=0,
-            fake_external_place_id=own.fake_external_place_id,
+    branch = Location.objects.create(
+        company=own.company, name="Another", latitude=0, longitude=0
+    )
+    with pytest.raises(ValidationError, match="already assigned"):
+        LocationListing.objects.create(
+            location=branch,
+            catalog_code="fake_maps",
+            external_place_id="fake_place_101",
         )
+    LocationListing.objects.create(
+        location=branch,
+        catalog_code="fake_directory",
+        external_place_id="fake_place_101",
+    )
+
+
+def test_read_returns_null_without_legacy_catalog_listing(reader, locations):
+    own, _ = locations
+    own.listings.all().delete()
+    assert reader.get(location_url(own.pk)).json()["fake_external_place_id"] is None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_listing_writes_share_the_company_lock(locations):
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-level concurrency")
+
+    own, _ = locations
+    other = Location.objects.create(
+        company=own.company, name="Another", latitude=0, longitude=0
+    )
+    barrier = Barrier(2, timeout=10)
+
+    def assign(location_id):
+        try:
+            barrier.wait()
+            LocationListing.objects.create(
+                location_id=location_id,
+                catalog_code="fake_directory",
+                external_place_id="same-card",
+            )
+            return True
+        except ValidationError:
+            return False
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert sorted(executor.map(assign, (own.pk, other.pk))) == [False, True]
+    assert LocationListing.objects.filter(catalog_code="fake_directory").count() == 1

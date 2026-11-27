@@ -9,7 +9,13 @@ from django.core.management.base import CommandError
 from django.db import connection, connections
 
 from apps.monolith.catalog.management.commands import seed_demo
-from apps.monolith.catalog.models import Company, Location, Membership, Tenant
+from apps.monolith.catalog.models import (
+    Company,
+    Location,
+    LocationListing,
+    Membership,
+    Tenant,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -44,12 +50,13 @@ def test_seed_creates_demo_once_and_preserves_passwords(monkeypatch, demo_passwo
         (viewer.username, "viewer"),
     }
     assert set(
-        Location.objects.filter(company=company).values_list(
-            "fake_external_place_id", flat=True
-        )
+        LocationListing.objects.filter(
+            location__company=company, catalog_code="fake_maps"
+        ).values_list("external_place_id", flat=True)
     ) == {
         "fake_place_101",
         "fake_place_102",
+        "fake_place_103",
     }
     assert all(not user.is_staff and not user.is_superuser for user in (owner, viewer))
     assert all(
@@ -67,7 +74,8 @@ def test_seed_creates_demo_once_and_preserves_passwords(monkeypatch, demo_passwo
         Company.objects.count(),
         users.count(),
         Location.objects.count(),
-    ) == (1, 1, 2, 2)
+    ) == (1, 1, 2, 3)
+    assert LocationListing.objects.count() == 9
     assert list(users.order_by("username").values_list("password", flat=True)) == [
         owner.password,
         viewer.password,
@@ -134,4 +142,4 @@ def test_concurrent_seed_creates_one_demo_on_postgresql(monkeypatch, demo_passwo
         Company.objects.count(),
         Location.objects.count(),
         Membership.objects.count(),
-    ) == (1, 1, 2, 2)
+    ) == (1, 1, 3, 2)

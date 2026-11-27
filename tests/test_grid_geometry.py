@@ -1,17 +1,21 @@
+import json
 from math import cos, radians, sin, sqrt
+from pathlib import Path
 
 import pytest
 from geographiclib.geodesic import Geodesic
 
 from apps.tracker.src.tracker.grids.geometry import build_grid
-from apps.tracker.src.tracker.projects.location_reader import get_location_reader
 
 
 @pytest.mark.parametrize("size", [3, 5, 7])
 @pytest.mark.parametrize("location_id", [101, 102, 103])
 def test_demo_grid_preserves_center_and_orders_distinct_points(size, location_id):
-    (location,) = get_location_reader().resolve(1, 42, [location_id])
-    center = (location.latitude, location.longitude)
+    fixture = json.loads(Path("fixtures/companies.json").read_text())
+    (location,) = (
+        row for row in fixture["locations"] if row["location_id"] == location_id
+    )
+    center = (location["latitude"], location["longitude"])
     points = build_grid(*center, size, 2000)
 
     assert len(points) == size**2
@@ -73,6 +77,11 @@ def test_grid_wraps_across_antimeridian():
     assert -180 < points[5].longitude < 0
 
 
+@pytest.mark.parametrize("radius_m", [100, 200, 500, 1000, 2000, 10_000])
+def test_build_grid_accepts_discrete_radii(radius_m):
+    assert len(build_grid(55.7558, 37.6176, 3, radius_m)) == 9
+
+
 @pytest.mark.parametrize(
     "override",
     [
@@ -85,6 +94,11 @@ def test_grid_wraps_across_antimeridian():
         {"size": 5.0},
         {"radius_m": 0},
         {"radius_m": 99.999},
+        {"radius_m": 150},
+        {"radius_m": 300},
+        {"radius_m": 750},
+        {"radius_m": 1500},
+        {"radius_m": 6000},
         {"radius_m": 10_000.001},
         {"radius_m": float("inf")},
     ],

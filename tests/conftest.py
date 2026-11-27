@@ -25,12 +25,18 @@ def rsa_key():
 
 @pytest.fixture(scope="session")
 def private_key_pem(rsa_key):
-    return rsa_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode()
+    return rsa_key.private_bytes(
+        Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
+    ).decode()
 
 
 @pytest.fixture(scope="session")
 def public_key_pem(rsa_key):
-    return rsa_key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode()
+    return (
+        rsa_key.public_key()
+        .public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+        .decode()
+    )
 
 
 @pytest.fixture
@@ -47,18 +53,23 @@ def schema(monkeypatch):
         pytest.skip("requires PostgreSQL with permission to create a test schema")
 
     name = f"test_tracker_{uuid4().hex}"
-    engine = create_engine(database_url(), hide_parameters=True)
-    with engine.begin() as connection:
+    admin_engine = create_engine(database_url(), hide_parameters=True)
+    with admin_engine.begin() as connection:
         connection.exec_driver_sql(f"CREATE SCHEMA {name}")
-    monkeypatch.setenv("PGOPTIONS", f"-c search_path={name}")
+    options = f"-c search_path={name}"
+    monkeypatch.setenv("PGOPTIONS", options)
+    engine = create_engine(
+        database_url(), hide_parameters=True, connect_args={"options": options}
+    )
     config = Config(toml_file="pyproject.toml")
     try:
         command.upgrade(config, "head")
         yield name, engine, config
     finally:
-        with engine.begin() as connection:
-            connection.exec_driver_sql(f"DROP SCHEMA {name} CASCADE")
         engine.dispose()
+        with admin_engine.begin() as connection:
+            connection.exec_driver_sql(f"DROP SCHEMA {name} CASCADE")
+        admin_engine.dispose()
 
 
 @pytest.fixture
@@ -69,4 +80,38 @@ def database_client(schema, public_key_pem):
         create_app(public_key_pem=public_key_pem, enable_dev_whoami=False),
         backend_options={"loop_factory": asyncio.SelectorEventLoop},
     ) as client:
+        yield client
+
+
+@pytest.fixture
+def project_headers(private_key_pem):
+    from tests.test_tracker_projects import authorization
+
+    return authorization(
+        private_key_pem, "tracker:projects:read", "tracker:projects:write"
+    )
+
+
+@pytest.fixture
+def project_payload():
+    return {
+        "company_id": 42,
+        "catalog_code": "fake_maps",
+        "keywords": [" pizza  near me ", "coffee"],
+        "grid": {"size": 5, "radius_m": 1000},
+    }
+
+
+@pytest.fixture
+def validation_client(public_key_pem, tracker_db_env):
+    from apps.tracker.src.tracker.core.db import get_db
+    from apps.tracker.src.tracker.main import create_app
+
+    app = create_app(public_key_pem=public_key_pem)
+
+    async def unused_session():
+        yield None
+
+    app.dependency_overrides[get_db] = unused_session
+    with TestClient(app) as client:
         yield client

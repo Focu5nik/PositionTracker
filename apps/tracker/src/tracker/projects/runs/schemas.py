@@ -1,53 +1,49 @@
 from datetime import datetime
-from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
-from ..schemas import (
-    CatalogId,
-    Grid,
-    Latitude,
-    Longitude,
-    ManualSchedule,
-    Platform,
-)
+from apps.tracker_contract import RunReceipt
+
+from ..schemas import Grid
 
 
 class RunKeyword(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    keyword_id: int = Field(validation_alias="position")
+    keyword_id: UUID
     text: str
 
 
-class RunLocation(BaseModel):
+class PinnedGrid(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-    location_id: CatalogId
-    external_place_id: str
-    latitude: Latitude
-    longitude: Longitude
-    catalog_version: CatalogId
+    id: UUID
+    center_lat_e6: int
+    center_lon_e6: int
+    grid_size: int
+    radius_m: int
+    geometry_version: int
+
+
+class RunLocationRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    location_id: int
+    external_place_id: str | None
+    grid: PinnedGrid | None
 
 
 class RunConfig(BaseModel):
-    company_id: CatalogId
+    company_id: int
     keywords: list[RunKeyword]
-    locations: list[RunLocation]
-    platforms: list[Platform]
+    locations: list[RunLocationRead]
     grid: Grid
-    schedule: ManualSchedule
-
-
-class RunReceipt(BaseModel):
-    model_config = ConfigDict(from_attributes=True, validate_by_name=True)
-    run_id: UUID = Field(validation_alias="id")
-    status: Literal["PENDING"]
-    config_version: CatalogId
+    geometry_version: int
 
 
 class RunRead(RunReceipt):
     project_id: UUID
     config: RunConfig
     scheduled_at: datetime
+    accepted_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    check_count: int
+    skipped_location_ids: list[int]

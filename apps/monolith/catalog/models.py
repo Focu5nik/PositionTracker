@@ -1,6 +1,9 @@
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.db import models
+from django.db import models, router, transaction
+
+from apps.tracker_contract import CatalogCode
 
 
 class Tenant(models.Model):
@@ -31,7 +34,6 @@ class Location(models.Model):
         decimal_places=6,
         validators=[MinValueValidator(-180), MaxValueValidator(180)],
     )
-    fake_external_place_id = models.CharField(max_length=255)
     version = models.PositiveIntegerField(default=1)
     is_active = models.BooleanField(default=True)
 
@@ -52,11 +54,77 @@ class Location(models.Model):
                 condition=models.Q(version__gte=1),
                 name="catalog_location_version_positive",
             ),
+        ]
+
+
+class LocationListing(models.Model):
+    location = models.ForeignKey(
+        Location, on_delete=models.CASCADE, related_name="listings"
+    )
+    catalog_code = models.CharField(
+        max_length=32, choices=[(code.value, code.value) for code in CatalogCode]
+    )
+    external_place_id = models.CharField(max_length=255)
+
+    class Meta:
+        constraints = [
             models.UniqueConstraint(
-                fields=["company", "fake_external_place_id"],
-                name="catalog_location_company_place_unique",
+                fields=["location", "catalog_code"],
+                name="catalog_listing_location_catalog_unique",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    catalog_code__in=[code.value for code in CatalogCode]
+                ),
+                name="catalog_listing_code_valid",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(external_place_id=""),
+                name="catalog_listing_place_nonempty",
             ),
         ]
+
+    def validate_company_place(self, company_id: int, using: str) -> None:
+        if (
+            LocationListing.objects.using(using)
+            .filter(
+                location__company_id=company_id,
+                catalog_code=self.catalog_code,
+                external_place_id=self.external_place_id,
+            )
+            .exclude(pk=self.pk)
+            .exists()
+        ):
+            raise ValidationError(
+                {
+                    "external_place_id": "This listing is already assigned to a branch of this company."
+                }
+            )
+
+    def clean(self) -> None:
+        if (
+            not self.external_place_id
+            or not self.external_place_id.strip()
+            or "\x00" in self.external_place_id
+        ):
+            raise ValidationError(
+                {
+                    "external_place_id": "Enter a nonblank listing ID without NUL characters."
+                }
+            )
+
+    def save(self, *args: object, using: str | None = None, **kwargs: object) -> None:
+        database = using or router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=database):
+            company_id = (
+                Location.objects.using(database)
+                .values_list("company_id", flat=True)
+                .get(pk=self.location_id)
+            )
+            Company.objects.using(database).select_for_update().get(pk=company_id)
+            self.full_clean()
+            self.validate_company_place(company_id, database)
+            super().save(*args, using=database, **kwargs)
 
 
 class Membership(models.Model):

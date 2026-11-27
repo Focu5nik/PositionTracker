@@ -9,14 +9,17 @@ from django.core.exceptions import MultipleObjectsReturned, ObjectDoesNotExist
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from ...models import Company, Location, Membership, Tenant
+from apps.tracker_contract import CatalogCode
+
+from ...models import Company, Location, LocationListing, Membership, Tenant
 
 DEMO_NAME = "Coffee Demo"
 OWNER_USERNAME = "demo-owner"
 VIEWER_USERNAME = "demo-viewer"
 BRANCHES = (
-    ("Coffee Demo 101", "55.755800", "37.617600", "fake_place_101"),
-    ("Coffee Demo 102", "55.764500", "37.605600", "fake_place_102"),
+    (101, "55.755800", "37.617600"),
+    (102, "55.764500", "37.605600"),
+    (103, "55.731700", "37.605500"),
 )
 
 
@@ -36,8 +39,34 @@ def read_password(variable: str, username: str) -> str:
     return password
 
 
+def seed_branches(company: Company) -> None:
+    with transaction.atomic():
+        Company.objects.select_for_update().get(pk=company.pk)
+        for branch, latitude, longitude in BRANCHES:
+            name = f"Coffee Demo {branch}"
+            location, _ = Location.objects.get_or_create(
+                company=company,
+                name=name,
+                defaults={
+                    "latitude": Decimal(latitude),
+                    "longitude": Decimal(longitude),
+                },
+            )
+            for catalog in CatalogCode:
+                external_id = (
+                    f"fake_place_{branch}"
+                    if catalog == CatalogCode.FAKE_MAPS
+                    else f"{catalog}_{branch}"
+                )
+                LocationListing.objects.get_or_create(
+                    location=location,
+                    catalog_code=catalog,
+                    defaults={"external_place_id": external_id},
+                )
+
+
 class Command(BaseCommand):
-    help = "Create the Coffee Demo tenant, two users and two branches."
+    help = "Create the Coffee Demo tenant, two users and three branches with fake listings."
     requires_migrations_checks = True
 
     def handle(self, *args: object, **options: object) -> None:
@@ -72,14 +101,7 @@ class Command(BaseCommand):
             Membership.objects.create(
                 user=viewer, tenant=tenant, role=Membership.Role.VIEWER
             )
-            for name, latitude, longitude, place_id in BRANCHES:
-                Location.objects.create(
-                    company=company,
-                    name=name,
-                    latitude=Decimal(latitude),
-                    longitude=Decimal(longitude),
-                    fake_external_place_id=place_id,
-                )
+            seed_branches(company)
 
         self.stdout.write(
             f"Created Coffee Demo (company ID {company.pk}): {OWNER_USERNAME}, {VIEWER_USERNAME}."
@@ -103,11 +125,5 @@ class Command(BaseCommand):
                 "Existing demo usernames conflict with the Coffee Demo data."
             ) from None
 
-        place_ids = {place_id for _, _, _, place_id in BRANCHES}
-        if Location.objects.filter(
-            company=company, fake_external_place_id__in=place_ids
-        ).count() != len(place_ids):
-            raise CommandError(
-                "Coffee Demo already exists with incomplete branch data."
-            )
+        seed_branches(company)
         self.stdout.write(f"Coffee Demo already exists (company ID {company.pk}).")

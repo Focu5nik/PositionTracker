@@ -44,7 +44,6 @@ def test_login_rotates_csrf_and_session_allows_reading_until_logout(browser, acc
         name="Branch",
         latitude=0,
         longitude=0,
-        fake_external_place_id="fake_place_101",
     )
     Membership.objects.create(user=user, tenant=tenant, role=Membership.Role.VIEWER)
     detail = reverse("location-detail", args=[location.pk])

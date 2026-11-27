@@ -2,39 +2,48 @@ from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import contains_eager
+from sqlalchemy.orm import contains_eager, joinedload, selectinload
 
 from ..models import ProjectConfigVersion, TrackingProject
-from ..repository import VERSION_CONTENT
-from .models import TrackingRun
+from .models import RunLocation, TrackingRun
 
 
 async def find_by_key(
-    session: AsyncSession, project: TrackingProject, key: str
-) -> TrackingRun | None:
-    return (
-        await session.scalars(
-            select(TrackingRun).where(
-                TrackingRun.project_id == project.id,
-                TrackingRun.idempotency_key == key,
-            )
+    session: AsyncSession, tenant_id: int, company_id: int, key: str
+) -> list[tuple[TrackingRun, str, int]]:
+    result = await session.execute(
+        select(
+            TrackingRun, TrackingProject.catalog_code, ProjectConfigVersion.version_no
         )
-    ).one_or_none()
+        .join(TrackingRun.config)
+        .join(TrackingProject, TrackingProject.id == TrackingRun.project_id)
+        .where(
+            TrackingProject.tenant_id == tenant_id,
+            TrackingProject.company_id == company_id,
+            TrackingRun.idempotency_key == key,
+        )
+        .order_by(TrackingProject.catalog_code)
+    )
+    return [(run, code, version) for run, code, version in result]
 
 
 async def find_run(
     session: AsyncSession, tenant_id: int, run_id: UUID
-) -> TrackingRun | None:
-    return (
-        await session.scalars(
-            select(TrackingRun)
-            .join(TrackingRun.config)
-            .join(ProjectConfigVersion.project)
-            .where(TrackingProject.tenant_id == tenant_id, TrackingRun.id == run_id)
-            .options(
-                contains_eager(TrackingRun.config).options(
-                    contains_eager(ProjectConfigVersion.project), *VERSION_CONTENT
-                )
-            )
+) -> tuple[TrackingRun, int, str] | None:
+    result = await session.execute(
+        select(TrackingRun, TrackingProject.company_id, TrackingProject.catalog_code)
+        .join(TrackingRun.config)
+        .join(TrackingProject, TrackingProject.id == TrackingRun.project_id)
+        .where(TrackingProject.tenant_id == tenant_id, TrackingRun.id == run_id)
+        .options(
+            contains_eager(TrackingRun.config).selectinload(
+                ProjectConfigVersion.keywords
+            ),
+            selectinload(TrackingRun.locations).options(joinedload(RunLocation.grid)),
         )
-    ).one_or_none()
+    )
+    row = result.one_or_none()
+    if row is None:
+        return None
+    run, company_id, catalog_code = row
+    return run, company_id, catalog_code

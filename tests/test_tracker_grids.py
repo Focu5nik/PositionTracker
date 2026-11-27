@@ -76,6 +76,11 @@ def test_grid_preview_requires_project_read_scope(client, private_key_pem, data)
         ("radius_m", True),
         ("radius_m", 99.999),
         ("radius_m", 10_000.001),
+        ("radius_m", 150),
+        ("radius_m", 300),
+        ("radius_m", 750),
+        ("radius_m", 1500),
+        ("radius_m", 6000),
         ("project_id", 42),
     ],
 )

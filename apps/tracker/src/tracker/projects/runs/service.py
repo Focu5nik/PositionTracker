@@ -1,74 +1,161 @@
 from datetime import UTC, datetime
+from decimal import Decimal
+from typing import cast
 from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...domain.grid import MAX_RADIUS_M, MIN_RADIUS_M
+from apps.tracker_contract import (
+    CatalogCode,
+    RunBatchReceipt,
+    RunCommand,
+    RunReceipt,
+    RunStatus,
+)
+
+from ...grids.service import GridKey, ensure_grid
+from ...jobs.service import count_checks
 from .. import repository as projects
-from ..schemas import Grid, ManualSchedule, Platform
+from ..models import ProjectConfigVersion
+from ..schemas import Grid
 from . import repository
-from .models import TrackingRun
-from .schemas import RunConfig, RunKeyword, RunLocation, RunRead, RunReceipt
+from .models import RunLocation, TrackingRun
+from .schemas import RunConfig, RunKeyword, RunLocationRead, RunRead
 
 
-class UnsupportedRunGrid(Exception):
+class RunKeyConflict(Exception):
     pass
 
 
-async def start_run(
-    session: AsyncSession,
-    tenant_id: int,
-    project_id: UUID,
-    key: str,
-) -> RunReceipt:
-    async with session.begin():
-        project = await projects.get_project(session, tenant_id, project_id, lock=True)
-        existing = await repository.find_by_key(session, project, key)
-        if existing is not None:
-            return RunReceipt.model_validate(existing)
+def receipt(run: TrackingRun, catalog: str, version: int) -> RunReceipt:
+    return RunReceipt(
+        run_id=run.id,
+        catalog_code=CatalogCode(catalog),
+        config_version=version,
+        status=cast(RunStatus, run.status),
+    )
 
-        config = await projects.get_version(session, project, load_content=False)
-        if not MIN_RADIUS_M <= config.radius_m <= MAX_RADIUS_M:
-            raise UnsupportedRunGrid
-        run = TrackingRun(
-            id=uuid4(),
-            project_id=project.id,
-            idempotency_key=key,
-            status="PENDING",
-            config_version=config.version,
-            scheduled_at=datetime.now(UTC),
+
+async def start_runs(
+    session: AsyncSession, tenant_id: int, command: RunCommand, key: str
+) -> RunBatchReceipt:
+    catalogs = sorted(command.catalogs)
+    async with session.begin():
+        locked = await projects.lock_company_projects(
+            session, tenant_id, command.company_id
         )
-        session.add(run)
-        return RunReceipt.model_validate(run)
+        existing = await repository.find_by_key(
+            session, tenant_id, command.company_id, key
+        )
+        if existing:
+            if [catalog for _, catalog, _ in existing] != catalogs:
+                raise RunKeyConflict
+            return RunBatchReceipt(
+                runs=[receipt(run, code, version) for run, code, version in existing]
+            )
+
+        by_catalog = {project.catalog_code: project for project in locked}
+        if any(code not in by_catalog for code in catalogs):
+            raise projects.ProjectNotFound
+        configs = {
+            code: await projects.get_version(
+                session, by_catalog[code], load_content=False
+            )
+            for code in catalogs
+        }
+        bindings = grid_bindings(tenant_id, command, configs)
+        # A common lock order also applies when the same grids appear under different catalogs.
+        grid_ids = {
+            grid: await ensure_grid(session, grid)
+            for grid in sorted(set(bindings.values()))
+        }
+        accepted_at = datetime.now(UTC)
+        runs = []
+        for code, config in configs.items():
+            run = TrackingRun(
+                id=uuid4(),
+                project_id=config.project_id,
+                config_id=config.id,
+                idempotency_key=key,
+                status="PENDING",
+                scheduled_at=command.scheduled_at,
+                accepted_at=accepted_at,
+            )
+            run.locations = []
+            for location in command.locations:
+                grid = bindings.get((code, location.location_id))
+                run.locations.append(
+                    RunLocation(
+                        location_id=location.location_id,
+                        grid_id=grid_ids[grid] if grid is not None else None,
+                        external_place_id=location.listings.get(code),
+                    )
+                )
+            session.add(run)
+            runs.append(receipt(run, code, config.version_no))
+        return RunBatchReceipt(runs=runs)
+
+
+def grid_bindings(
+    tenant_id: int,
+    command: RunCommand,
+    configs: dict[CatalogCode, ProjectConfigVersion],
+) -> dict[tuple[CatalogCode, int], GridKey]:
+    # The full owner tuple is part of every lookup and insert.
+    return {
+        (code, location.location_id): GridKey(
+            tenant_id,
+            command.company_id,
+            location.location_id,
+            int(Decimal(location.latitude) * 1_000_000),
+            int(Decimal(location.longitude) * 1_000_000),
+            config.radius_m,
+            config.grid_size,
+            config.geometry_version,
+        )
+        for location in command.locations
+        for code, config in configs.items()
+        if code in location.listings
+    }
 
 
 async def read_run(
     session: AsyncSession, tenant_id: int, run_id: UUID
 ) -> RunRead | None:
     async with session.begin():
-        run = await repository.find_run(session, tenant_id, run_id)
-        if run is None:
+        found = await repository.find_run(session, tenant_id, run_id)
+        if found is None:
             return None
+        run, company_id, catalog_code = found
         config = run.config
         return RunRead(
-            run_id=run.id,
-            status=run.status,
+            **receipt(run, catalog_code, config.version_no).model_dump(),
             project_id=run.project_id,
-            config_version=run.config_version,
             config=RunConfig(
-                company_id=config.project.company_id,
+                company_id=company_id,
                 keywords=[
-                    RunKeyword.model_validate(keyword) for keyword in config.keywords
+                    RunKeyword(keyword_id=keyword.id, text=keyword.text)
+                    for keyword in sorted(
+                        config.keywords, key=lambda keyword: keyword.text
+                    )
                 ],
                 locations=[
-                    RunLocation.model_validate(location)
-                    for location in config.locations
+                    RunLocationRead.model_validate(location)
+                    for location in run.locations
                 ],
-                platforms=[Platform(config.platform)],
                 grid=Grid(size=config.grid_size, radius_m=config.radius_m),
-                schedule=ManualSchedule.model_validate({"mode": config.schedule_mode}),
+                geometry_version=config.geometry_version,
             ),
             scheduled_at=run.scheduled_at,
+            accepted_at=run.accepted_at,
             started_at=run.started_at,
             finished_at=run.finished_at,
+            check_count=0
+            if run.status == "PENDING"
+            else await count_checks(session, run.id),
+            skipped_location_ids=[
+                location.location_id
+                for location in run.locations
+                if location.grid_id is None
+            ],
         )

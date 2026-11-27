@@ -1,73 +1,60 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.tracker_contract import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE
+from apps.tracker_contract import (
+    IDEMPOTENCY_HEADER,
+    IDEMPOTENCY_PATTERN,
+    INTERNAL_RUNS_PATH,
+    MAX_IDEMPOTENCY_LENGTH,
+    MONOLITH_SERVICE,
+    PROJECTS_READ_SCOPE,
+    RUNS_WRITE_SCOPE,
+    RunBatchReceipt,
+    RunCommand,
+)
 
 from ...core.auth import ServicePrincipal, require_scope
 from ...core.db import get_db
-from .. import PROJECTS_PATH
 from . import service
-from .schemas import RunRead, RunReceipt
+from .schemas import RunRead
 
 RUNS_PATH = "/api/v1/runs"
-IDEMPOTENCY_HEADER = "Idempotency-Key"
-router = APIRouter(
-    tags=["runs"],
-    responses={
-        401: {"description": "Invalid or missing service token"},
-        403: {"description": "Insufficient scope"},
-        503: {"description": "Database unavailable"},
-    },
-)
+router = APIRouter(tags=["runs"])
 ReadPrincipal = Annotated[ServicePrincipal, Depends(require_scope(PROJECTS_READ_SCOPE))]
-WritePrincipal = Annotated[
-    ServicePrincipal, Depends(require_scope(PROJECTS_WRITE_SCOPE))
-]
+WritePrincipal = Annotated[ServicePrincipal, Depends(require_scope(RUNS_WRITE_SCOPE))]
 Session = Annotated[AsyncSession, Depends(get_db)]
 IdempotencyKey = Annotated[
     str,
     Header(
         alias=IDEMPOTENCY_HEADER,
         min_length=1,
-        max_length=128,
-        pattern=r"^[A-Za-z0-9._~-]+$",
+        max_length=MAX_IDEMPOTENCY_LENGTH,
+        pattern=f"^{IDEMPOTENCY_PATTERN}$",
     ),
 ]
 
 
-@router.post(
-    f"{PROJECTS_PATH}/{{project_id}}/runs",
-    status_code=status.HTTP_202_ACCEPTED,
-    responses={
-        202: {"headers": {"Location": {"schema": {"type": "string"}}}},
-        404: {"description": "Project not found"},
-        409: {"description": "Unsupported project grid radius"},
-        422: {"description": "Invalid Idempotency-Key or non-empty request body"},
-    },
-)
-async def start_run(
-    project_id: UUID,
+@router.post(INTERNAL_RUNS_PATH, status_code=status.HTTP_202_ACCEPTED)
+async def start_runs(
+    data: RunCommand,
     key: IdempotencyKey,
     principal: WritePrincipal,
     session: Session,
     request: Request,
-    response: Response,
-) -> RunReceipt:
+) -> RunBatchReceipt:
+    if principal.sub != MONOLITH_SERVICE:
+        raise HTTPException(403, "Monolith service required")
     if len(request.headers.getlist(IDEMPOTENCY_HEADER)) != 1:
         raise HTTPException(422, "Send exactly one Idempotency-Key header")
-    if await request.body():
-        raise HTTPException(422, "Run request must have an empty body")
     try:
-        run = await service.start_run(session, principal.tenant_id, project_id, key)
-    except service.UnsupportedRunGrid:
+        return await service.start_runs(session, principal.tenant_id, data, key)
+    except service.RunKeyConflict:
         raise HTTPException(
-            409, "Update the project grid radius before starting a run"
+            409, "Idempotency key already used with different catalogs"
         ) from None
-    response.headers["Location"] = f"{RUNS_PATH}/{run.run_id}"
-    return run
 
 
 @router.get(

@@ -4,6 +4,11 @@ from collections.abc import AsyncIterator
 from fastapi import Request
 from sqlalchemy import URL
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import DeclarativeBase
+
+
+class Base(DeclarativeBase):
+    pass
 
 
 def database_url() -> URL:

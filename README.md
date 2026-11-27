@@ -1,8 +1,6 @@
 # PositionTracker
 
-Трекер позиций филиалов в локальной поисковой выдаче. Демо Coffee Demo охватывает три филиала, два поисковых запроса и сетку 5×5 на филиал. Один запуск даёт 150 проверок на синтетической платформе `fake_maps`.
-
-В **v0.5** Tracker рассчитывает геосетки WGS84 для предварительного просмотра.
+Трекер позиций филиалов в локальной поисковой выдаче. Демо Coffee Demo охватывает три филиала, два поисковых запроса и сетку 5×5 на филиал. В v0.7 один каталог даёт 150 проверок. Пакет из трёх fake-каталогов даёт три независимых запуска и 450 проверок на тех же 75 точках.
 
 ## Локальный запуск
 
@@ -24,7 +22,7 @@ docker compose exec -T tracker python -m alembic upgrade head
 | PostgreSQL | `postgres:5432` | — |
 | RabbitMQ | `rabbitmq:5672` | `http://localhost:15672` для веб-интерфейса |
 
-Для входа в RabbitMQ используй `RABBITMQ_USER` и `RABBITMQ_PASSWORD` из `.env`. Имя базы и роль Django задаются через `MONOLITH_DB_NAME` и `MONOLITH_DB_USER`, FastAPI — через `TRACKER_DB_NAME` и `TRACKER_DB_USER`. Compose передаёт эти параметры приложениям и SQL инициализации PostgreSQL. `migrate` применяет встроенные Django-миграции и создаёт четыре таблицы каталога в базе монолита. Откат через `python -m apps.monolith.manage migrate catalog zero` удаляет таблицы каталога и их данные. Для проверки отката используй отдельную тестовую БД.
+Для входа в RabbitMQ используй `RABBITMQ_USER` и `RABBITMQ_PASSWORD` из `.env`. Имя базы и роль Django задаются через `MONOLITH_DB_NAME` и `MONOLITH_DB_USER`, FastAPI — через `TRACKER_DB_NAME` и `TRACKER_DB_USER`. Compose передаёт эти параметры приложениям и SQL инициализации PostgreSQL. `migrate` применяет встроенные Django-миграции и создаёт пять таблиц каталога в базе монолита. Откат через `python -m apps.monolith.manage migrate catalog zero` удаляет таблицы каталога и их данные. Для проверки отката используй отдельную тестовую БД.
 
 Если `.env` создан ранее, добавь в него четыре параметра имён из `.env.example`. Для существующего тома укажи имена уже созданных баз и ролей. Изменение имён в `.env` применяется при инициализации пустого кластера. Для переименования существующих баз и ролей сначала выполни `ALTER DATABASE ... RENAME TO ...` и `ALTER ROLE ... RENAME TO ...` при остановленных приложениях, затем обнови `.env` и пересоздай контейнеры. После переименования роли проверь её пароль, поскольку PostgreSQL сбрасывает MD5-пароль при смене имени роли.
 
@@ -89,31 +87,42 @@ with urlopen(request, timeout=5) as response:
 
 Ответ содержит `service`, `tenant_id`, `scopes` и имя подключённой базы `database`.
 
+## Переход на v0.7
+
+Django `catalog.0002_location_listings` переносит старые карточки в `fake_maps`. Существующий GET сохраняет поле `fake_external_place_id` и возвращает `null` при отсутствии такой карточки. `migrate catalog 0001` требует по одной карточке `fake_maps` на филиал и останавливается, если есть привязки других каталогов.
+
+Tracker `0004` перестраивает пустую схему после `0003`. При наличии проектов или запусков сохраните старую БД и укажите новую БД Tracker для `alembic upgrade head`. `alembic downgrade 0003` применим к пустой схеме v0.7. Ревизии v0.6 сохранены в цепочке. См. [ADR-0013](docs/adr/0013-selected-catalog-runs.md).
+
 ## Проекты мониторинга в Tracker
 
-После сборки примени `docker compose exec -T tracker python -m alembic upgrade head`. Ревизия `0002` добавляет четыре таблицы проектов в базу Tracker. На тестовой базе `docker compose exec -T tracker python -m alembic downgrade 0001` удалит таблицы вместе с проектами и историей. Повторный `upgrade head` создаст пустые таблицы.
+После сборки примени `docker compose exec -T tracker python -m alembic upgrade head`.
 
 Маршруты `POST` и `GET /api/v1/projects`, а также `GET` и `PATCH /api/v1/projects/{id}` принимают сервисный токен RS256. Для GET нужен scope `tracker:projects:read`, для POST и PATCH — `tracker:projects:write`.
 
-Проект создаётся с `config_version: 1`. Допустимы от 1 до 50 фраз длиной до 200 символов после нормализации пробелов. Регистр сохраняется. Допустимы сетки 3×3, 5×5 и 7×7 с радиусом от 100 до 10 000 м включительно. Платформа — `fake_maps`, расписание — `manual`. Для tenant `1` fixture разрешает компанию `42` и филиалы `101`, `102`, `103`.
+Проект уникален по tenant, компании и коду каталога. Повторная попытка создать проект с тем же ключом даёт `409`. Проект создаётся с `config_version: 1`. Он принимает от 1 до 50 фраз длиной до 200 символов после нормализации пробелов. Регистр сохраняется. Поддерживаются сетки 3×3, 5×5 и 7×7 и радиусы 100, 200, 500, 1000, 2000 и 10000 м.
 
-В PATCH передай версию, которую прочитал, и изменяемые поля. При изменении сетки передай оба поля `grid`. Успешная правка создаёт следующую версию. При совпадении конфигурации версия сохраняется. При `409` перечитай проект и примени правку к актуальной конфигурации. Чужой и отсутствующий проект дают одинаковый `404`. Ошибка формы или принадлежности филиала даёт `422`.
+PATCH принимает прочитанный `config_version` и изменяемые фразы или `grid`. При совпадении нормализованных настроек версия сохраняется. При `409` перечитай проект и примени правку к актуальной версии. Чужой и отсутствующий проект дают одинаковый `404`.
 
-Радиус вне допустимого диапазона в `grid` даёт `422` при создании и обновлении сетки. Проекты со старым радиусом читаются и допускают правки других полей. Для обновления сетки передай в PATCH размер и допустимый радиус. Новый радиус сохранится в следующей версии конфигурации.
-
-Пример для PowerShell создаёт проект, читает его, меняет сетку и читает список проектов. Токен остаётся внутри процесса Python.
+Пример для PowerShell создаёт по проекту на каталог для компании из `seed_demo`. Токен остаётся внутри процесса Python.
 
 ```powershell
 @'
 import os
 
+import django
 import httpx2
 
-from apps.monolith.tracker_tokens import issue_tracker_token
-from apps.tracker_contract import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "apps.monolith.config.settings")
+django.setup()
 
+from apps.monolith.catalog.models import Membership
+from apps.monolith.tracker_tokens import issue_tracker_token
+from apps.tracker_contract import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE, CatalogCode
+
+owner = Membership.objects.get(user__username="demo-owner", role="owner")
+company = owner.tenant.company_set.get(name="Coffee Demo")
 token = issue_tracker_token(
-    tenant_id=1,
+    tenant_id=owner.tenant_id,
     scopes=[PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE],
     private_key_pem=os.environ["TRACKER_PRIVATE_KEY"],
 )
@@ -124,21 +133,14 @@ with httpx2.Client(
     timeout=5,
     trust_env=False,
 ) as client:
-    created = client.post(path, json={
-        "company_id": 42,
-        "location_ids": [101],
-        "keywords": [" coffee   nearby ", "takeaway coffee"],
-        "platforms": ["fake_maps"],
-        "grid": {"size": 5, "radius_m": 2000},
-    }).raise_for_status()
-    project_url = created.headers["Location"]
-    current = client.get(project_url).raise_for_status().json()
-    updated = client.patch(project_url, json={
-        "config_version": current["config_version"],
-        "grid": {"size": 7, "radius_m": 2000},
-    }).raise_for_status().json()
-    print(updated)
-    print(client.get(path).raise_for_status().json())
+    for code in CatalogCode:
+        response = client.post(path, json={
+            "company_id": company.pk,
+            "catalog_code": code,
+            "keywords": ["кофейня рядом", "кофе с собой"],
+            "grid": {"size": 5, "radius_m": 2000},
+        }).raise_for_status()
+        print(response.json())
 '@ | docker compose exec -T monolith python -
 ```
 
@@ -156,25 +158,56 @@ with httpx2.Client(
 {"row": 2, "col": 2, "latitude": 55.7558, "longitude": 37.6176, "key": "2:2"}
 ```
 
-Строки и столбцы нумеруются от нуля. Массив упорядочен по строкам, внутри строки столбцы идут слева направо. Ключ `row:col` уникален в пределах сетки. Клиент передаёт широту в диапазоне [−90°, 90°], долготу в диапазоне [−180°, 180°], размер 3, 5 или 7 и радиус от 100 до 10 000 м включительно. Середины сторон находятся на расстоянии `radius_m` от центра, углы — на расстоянии `√2 × radius_m`.
+Строки и столбцы нумеруются от нуля. Массив упорядочен по строкам, внутри строки столбцы идут слева направо. Ключ `row:col` уникален в пределах сетки. Клиент передаёт широту в диапазоне [−90°, 90°], долготу в диапазоне [−180°, 180°], размер 3, 5 или 7 и радиус 100, 200, 500, 1000, 2000 или 10000 м. Середины сторон находятся на расстоянии `radius_m` от центра, углы — на расстоянии `√2 × radius_m`.
 
 Предпросмотр поддерживает переход через антимеридиан и оба полюса. В центральной точке сохраняются входные координаты. Для остальных точек долгота приводится к диапазону [−180°, 180°). На полюсе входная долгота задаёт ориентацию сетки. Запрос выполняется без обращения к БД. Ошибки авторизации, scope и входных данных дают `401`, `403` и `422` соответственно.
 
 ## Ручной запуск мониторинга
 
-`POST /api/v1/projects/{id}/runs` требует сервисный токен со scope `tracker:projects:write` и один заголовок `Idempotency-Key`. Ключ чувствителен к регистру и содержит от 1 до 128 символов из `A–Z`, `a–z`, `0–9`, `.`, `_`, `~`, `-`. Отправь POST без тела. Для нового ключа Tracker фиксирует текущую версию проекта. Любое непустое тело, включая JSON с `config_version`, даёт `422`.
+Войди как `demo-owner` с сессией и CSRF по [примеру PowerShell](#чтение-филиалов-из-powershell). Перед выходом отправь запрос:
 
-После записи в PostgreSQL Tracker возвращает `202 Accepted` и `Location: /api/v1/runs/{run_id}`.
-
-```json
-{"run_id": "43471bb2-39a2-4e42-b51b-65b8703f7801", "status": "PENDING", "config_version": 1}
+```powershell
+$runKey = [guid]::NewGuid().ToString()
+$result = Invoke-RestMethod "$base/api/v1/companies/$companyId/tracking-runs" -Method Post -WebSession $positionSession `
+    -ContentType 'application/json' -Headers @{ 'X-CSRFToken' = $login.csrfToken; 'Idempotency-Key' = $runKey } `
+    -Body (@{ catalogs = @('fake_maps', 'fake_directory', 'fake_catalog_3') } | ConvertTo-Json)
+$result.runs
 ```
 
-При повторе для того же проекта отправь исходный ключ. Tracker вернёт исходный запуск и его версию даже после PATCH проекта. Для нового запуска используй новый ключ. Если старый проект использует радиус вне диапазона 100–10 000 м, новый запуск вернёт `409` до правки сетки через PATCH.
+`catalogs` принимает от одного до трёх уникальных кодов. Без `location_ids` Django выбирает все активные филиалы. Явный список должен содержать активные филиалы этой компании. Ключ содержит 1–128 символов из `A–Z`, `a–z`, `0–9`, `.`, `_`, `~`, `-`.
 
-`GET /api/v1/runs/{run_id}` требует scope `tracker:projects:read` и возвращает `200` со статусом `PENDING`, временем приёма и полем `config` из закреплённой версии. В `config` входят ID компании, фразы, филиалы с координатами центров и ID целевых карточек, параметры сетки, платформа и расписание. Геоточки будет материализовать Planner при создании проверок. У `started_at` и `finished_at` начальное значение `null`. Отсутствующие и чужие проекты и запуски возвращают `404`.
+Django передаёт исходный ключ в `POST /internal/v1/tracking-runs` со scope `tracker:runs:write`. Пример внутренней команды:
 
-Перед использованием маршрутов примени `python -m alembic upgrade head` в окружении Tracker. Миграция `0003` создаёт `tracking_runs` со ссылкой на версию проекта. Откат `python -m alembic downgrade 0002` удаляет сохранённые запуски. Если в одноразовой локальной БД уже применялась черновая `0003` с JSONB, откати её до `0002` и примени новую `0003`. Для БД, где эти запуски нужно сохранить, потребуется отдельная миграция данных.
+```json
+{
+  "company_id": 42,
+  "scheduled_at": "2026-11-26T06:00:00Z",
+  "catalogs": ["fake_maps"],
+  "locations": [
+    {"location_id": 101, "latitude": "55.755800", "longitude": "37.617600",
+     "listings": {"fake_maps": "fake_place_101"}}
+  ]
+}
+```
+
+`202 Accepted` возвращается после общей транзакции. В ответе по одному элементу на каталог, отсортированному по коду:
+
+```json
+{
+  "runs": [
+    {"run_id": "43471bb2-39a2-4e42-b51b-65b8703f7801", "catalog_code": "fake_maps",
+     "config_version": 1, "status": "PENDING"}
+  ]
+}
+```
+
+Повтор с тем же ключом и составом каталогов возвращает исходные ID и текущие статусы. Другой состав с тем же ключом даёт `409`. Для нового замера используй новый ключ. Отсутствие проекта одного из выбранных каталогов даёт `404` для пакета.
+
+```powershell
+docker compose exec -T tracker python -m tracker.jobs.plan --run-id $($result.runs[0].run_id)
+```
+
+Запусти Planner для каждого нужного ID. Он использует сохранённые точки и текущий результат планирования при повторе. `GET /api/v1/runs/{id}` со scope `tracker:projects:read` возвращает закреплённые фразы, карточки и сетки, `scheduled_at`, `accepted_at`, `started_at`, `finished_at`, `check_count` и `skipped_location_ids`. Для филиала без карточки поля `grid` и `external_place_id` равны `null`.
 
 ## Демо-данные и админка
 
@@ -185,7 +218,7 @@ docker compose exec monolith python -m apps.monolith.manage seed_demo
 docker compose exec monolith python -m apps.monolith.manage createsuperuser
 ```
 
-`seed_demo` запросит пароли для `demo-owner` и `demo-viewer` и выведет ID компании. Команда создаёт один tenant, одну компанию и два филиала. Повторный запуск на готовом наборе сохраняет учётные записи и пароли. Для запуска без терминала передай в окружение контейнера `DEMO_OWNER_PASSWORD` и `DEMO_VIEWER_PASSWORD`.
+`seed_demo` запросит пароли для `demo-owner` и `demo-viewer` и выведет ID компании. Команда создаёт один tenant, одну компанию и три филиала с карточками трёх fake-каталогов. Повторный запуск на готовом наборе сохраняет учётные записи и пароли. Для запуска без терминала передай в окружение контейнера `DEMO_OWNER_PASSWORD` и `DEMO_VIEWER_PASSWORD`.
 
 Админка доступна на [localhost:8000/admin/](http://localhost:8000/admin/). Для входа используй администратора, созданного через `createsuperuser`. Демо-пользователи имеют доступ к каталогу через API. Админка использует права сотрудников Django на модели.
 
@@ -226,9 +259,9 @@ Invoke-RestMethod "$base/api/v1/auth/logout" -Method Post -WebSession $positionS
 | `make migrate` | `docker compose exec -T monolith python -m apps.monolith.manage migrate` и `docker compose exec -T tracker python -m alembic upgrade head` |
 | `make test` | `docker compose run --build --rm -T --no-deps -e TRACKER_ENABLE_DEV_WHOAMI=0 monolith python -m pytest` |
 | `make lint` | `docker compose run --build --rm -T --no-deps monolith ruff check apps tests` и `docker compose run --rm -T --no-deps monolith mypy` |
-| `make smoke` | `docker compose exec -T -e RUN_COMPOSE_TESTS=1 -e DJANGO_SETTINGS_MODULE=apps.monolith.config.settings monolith python -m pytest tests/test_compose.py`, `docker compose exec -T -e RUN_COMPOSE_TESTS=1 tracker python -m pytest tests/test_compose.py` и `docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 tracker python -m pytest tests/test_tracker_projects.py tests/test_tracker_runs.py` |
+| `make smoke` | `docker compose exec -T -e RUN_COMPOSE_TESTS=1 -e DJANGO_SETTINGS_MODULE=apps.monolith.config.settings monolith python -m pytest tests/test_compose.py`, `docker compose exec -T -e RUN_COMPOSE_TESTS=1 tracker python -m pytest tests/test_compose.py` и `docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 tracker python -m pytest tests/test_tracker_projects.py tests/test_tracker_runs.py tests/test_catalog_migrations.py tests/test_run_integration.py` |
 
-`make test` проверяет HTTP-контракты, изоляцию каталога на SQLite в памяти, токены Tracker и границы транзакции. После `make up` и `make migrate` команда `make smoke` проверяет изоляцию баз, ревизию Alembic, HTTP-ответ Tracker и интерфейс RabbitMQ. Тесты проектов и запусков используют временные схемы PostgreSQL для проверки версий, конкурентной записи, повторов и миграций. При включённом dev-флаге добавляется сквозная проверка от входа в Django до ответа Tracker.
+`make test` проверяет HTTP-контракты, изоляцию каталога на SQLite в памяти, токены Tracker и границы транзакции. После `make up` и `make migrate` команда `make smoke` проверяет изоляцию баз, ревизию Alembic, HTTP-ответ Tracker и интерфейс RabbitMQ. Тесты проектов и запусков используют временные схемы PostgreSQL для проверки версий, конкурентной записи, повторов и миграций. Сквозной тест запускает Django → Tracker по HTTP → Planner CLI на временной схеме Tracker PostgreSQL. Для проверки Django на PostgreSQL вне Compose передай `RUN_DJANGO_DB_TESTS=1` и `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, при необходимости `DB_PORT`. Тестовый пользователь Django должен иметь право создать отдельную тестовую БД. Для Tracker передай `RUN_TRACKER_DB_TESTS=1` и параметры `TRACKER_DB_*`. При включённом dev-флаге smoke также проверяет `whoami`.
 
 В WSL с Windows Docker CLI можно передать `DOCKER=docker.exe`, например `make DOCKER=docker.exe up`.
 

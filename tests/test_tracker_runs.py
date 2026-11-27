@@ -1,363 +1,522 @@
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
-from threading import Event
-from uuid import uuid4
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from threading import Barrier, Event
+from uuid import UUID, uuid4
 
+import jwt
 import pytest
-from alembic import command
-from fastapi.testclient import TestClient
-from sqlalchemy import event, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from apps.monolith.tracker_tokens import issue_tracker_token
-from apps.tracker.src.tracker.main import create_app
-from apps.tracker.src.tracker.projects import PROJECTS_PATH
-from apps.tracker.src.tracker.projects import repository as projects
+from apps.tracker.src.tracker.core.db import database_url
+from apps.tracker.src.tracker.grids.service import GridKey, ensure_grid
+from apps.tracker.src.tracker.jobs import plan_run
+from apps.tracker.src.tracker.projects import repository
 from apps.tracker.src.tracker.projects.runs.router import RUNS_PATH
-from apps.tracker_contract import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE
+from apps.tracker_contract import (
+    INTERNAL_RUNS_PATH,
+    PROJECTS_READ_SCOPE,
+    RUNS_WRITE_SCOPE,
+    CatalogCode,
+)
+
+from .test_tracker_projects import authorization, post_project
+
+CATALOGS = [code.value for code in CatalogCode]
 
 
 @pytest.fixture
-def auth(private_key_pem):
-    def headers(*scopes, tenant_id=1):
-        token = issue_tracker_token(
-            tenant_id=tenant_id, scopes=list(scopes), private_key_pem=private_key_pem
-        )
-        return {"Authorization": f"Bearer {token}"}
-
-    return headers
+def headers(private_key_pem):
+    return authorization(private_key_pem, RUNS_WRITE_SCOPE, PROJECTS_READ_SCOPE)
 
 
 @pytest.fixture
-def headers(auth):
-    return auth(PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE)
+def projects(database_client, project_headers, project_payload):
+    return {
+        code: post_project(
+            database_client, project_headers, project_payload | {"catalog_code": code}
+        )[0]
+        for code in CATALOGS
+    }
 
 
-@pytest.fixture
-def project_path(database_client, headers):
-    result = database_client.post(
-        PROJECTS_PATH,
-        headers=headers,
-        json={
-            "company_id": 42,
-            "location_ids": [102, 101],
-            "keywords": ["  Зёрна  кофе ", "эспрессо"],
-            "platforms": ["fake_maps"],
-            "grid": {"size": 5, "radius_m": 100},
-        },
+def command(catalogs=None):
+    catalogs = CATALOGS if catalogs is None else catalogs
+    return {
+        "company_id": 42,
+        "scheduled_at": "2026-11-26T06:00:00Z",
+        "catalogs": catalogs,
+        "locations": [
+            {
+                "location_id": location_id,
+                "latitude": f"55.{location_id:06}",
+                "longitude": "37.617600",
+                "listings": {code: f"{code}_{location_id}" for code in catalogs},
+            }
+            for location_id in [101, 102, 103]
+        ],
+    }
+
+
+def submit(client, headers, data, key="manual-1"):
+    return client.post(
+        INTERNAL_RUNS_PATH, json=data, headers=headers | {"Idempotency-Key": key}
     )
-    assert result.status_code == 201, result.text
-    return result.headers["Location"]
 
 
-def row_count(schema):
-    name, engine, _ = schema
-    with engine.connect() as connection:
-        return connection.execute(
-            text(f"SELECT count(*) FROM {name}.tracking_runs")
-        ).scalar_one()
+def get_run(client, headers, receipt):
+    response = client.get(f"{RUNS_PATH}/{receipt['run_id']}", headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
-def test_run_authentication_and_scopes(public_key_pem, tracker_db_env, auth):
-    with TestClient(create_app(public_key_pem=public_key_pem)) as client:
-        start = f"{PROJECTS_PATH}/{uuid4()}/runs"
-        read = f"{RUNS_PATH}/{uuid4()}"
-        key = {"Idempotency-Key": "request-1"}
-        assert client.post(start, headers=key).status_code == 401
-        assert client.get(read).status_code == 401
-        assert (
-            client.post(start, headers=key | auth(PROJECTS_READ_SCOPE)).status_code
-            == 403
+def query(schema, sql, params=None):
+    _, engine, _ = schema
+    with engine.begin() as connection:
+        result = connection.execute(text(sql), params or {})
+        return result.mappings().all() if result.returns_rows else None
+
+
+def counts(schema):
+    with schema[1].connect() as connection:
+        return tuple(
+            connection.execute(text(f"SELECT count(*) FROM {table}")).scalar_one()
+            for table in ("tracking_runs", "location_grids", "geo_points", "check_jobs")
         )
-        assert client.get(read, headers=auth(PROJECTS_WRITE_SCOPE)).status_code == 403
+
+
+def run_async(coroutine):
+    return asyncio.run(coroutine, loop_factory=asyncio.SelectorEventLoop)
+
+
+async def plan(*run_ids):
+    engine = create_async_engine(database_url(), hide_parameters=True)
+
+    async def run_one(run_id):
+        async with async_sessionmaker(engine)() as session:
+            return await plan_run(session, UUID(run_id))
+
+    try:
+        return await asyncio.gather(*(run_one(run_id) for run_id in run_ids))
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.parametrize("catalogs", [["fake_maps"], CATALOGS])
+def test_accept_and_plan_independent_runs(
+    database_client, projects, headers, schema, catalogs
+):
+    response = submit(database_client, headers, command(catalogs))
+    assert response.status_code == 202, response.text
+    runs = response.json()["runs"]
+    assert [run["catalog_code"] for run in runs] == sorted(catalogs)
+    assert {run["status"] for run in runs} == {"PENDING"}
+    assert counts(schema) == (len(catalogs), 3, 75, 0)
+    first = runs[0]["run_id"]
+    results = run_async(plan(first, first))
+    assert [result.check_count for result in results] == [150, 150]
+    assert {result.status for result in results} == {"RUNNING"}
+    if len(runs) > 1:
+        assert get_run(database_client, headers, runs[1])["status"] == "PENDING"
+        assert [
+            result.check_count
+            for result in run_async(plan(*(run["run_id"] for run in runs[1:])))
+        ] == [150, 150]
+    read = get_run(database_client, headers, runs[0])
+    assert read["check_count"] == 150
+    assert read["started_at"] is not None
+    assert counts(schema) == (len(catalogs), 3, 75, 150 * len(catalogs))
+    next_command = command(catalogs)
+    next_command["scheduled_at"] = "2026-11-26T07:00:00Z"
+    later = submit(database_client, headers, next_command, key="slot-2").json()["runs"]
+    run_async(plan(*(run["run_id"] for run in later)))
+    assert {run["run_id"] for run in runs}.isdisjoint(run["run_id"] for run in later)
+    assert counts(schema) == (2 * len(catalogs), 3, 75, 300 * len(catalogs))
+
+
+def test_snapshot_reuse_and_key_conflict(
+    database_client, projects, headers, project_headers, schema
+):
+    data = command()
+    runs = submit(database_client, headers, data).json()["runs"]
+    first = get_run(database_client, headers, runs[0])
+    catalog = first["catalog_code"]
+    grid_id = first["config"]["locations"][0]["grid"]["id"]
+    response = database_client.patch(
+        projects[catalog],
+        json={"config_version": 1, "keywords": ["new"]},
+        headers=project_headers,
+    )
+    assert response.status_code == 200
+    data["catalogs"] = data["catalogs"][::-1]
+    data["locations"][0]["listings"][catalog] = "replacement"
+    data["scheduled_at"] = "2026-11-26T07:00:00Z"
+    assert submit(database_client, headers, data).json()["runs"] == runs
+    changed = submit(database_client, headers, data, "changed-card").json()["runs"]
+    next_read = get_run(database_client, headers, changed[0])
+    assert next_read["config_version"] == 2
+    assert next_read["config"]["locations"][0]["external_place_id"] == "replacement"
+    assert next_read["config"]["locations"][0]["grid"]["id"] == grid_id
+    assert get_run(database_client, headers, runs[0]) == first
+    data["locations"][0]["latitude"] = "56.000001"
+    submit(database_client, headers, data, "changed-center").raise_for_status()
+    assert counts(schema)[:3] == (9, 4, 100)
+    data["locations"].append(
+        {
+            "location_id": 104,
+            "latitude": "55.000104",
+            "longitude": "37.617600",
+            "listings": {code: f"{code}_104" for code in CATALOGS},
+        }
+    )
+    submit(database_client, headers, data, "added-branch").raise_for_status()
+    assert counts(schema)[:3] == (12, 5, 125)
+    assert submit(database_client, headers, command(["fake_maps"])).status_code == 409
+
+
+def test_missing_cards_and_independent_reporting(
+    database_client, projects, headers, schema
+):
+    data = command()
+    for location in data["locations"]:
+        location["listings"].pop("fake_directory")
+    data["locations"][0]["listings"].pop("fake_maps")
+    runs = {
+        run["catalog_code"]: run
+        for run in submit(database_client, headers, data).json()["runs"]
+    }
+    directory = runs["fake_directory"]
+    maps = runs["fake_maps"]
+    results = run_async(plan(directory["run_id"], maps["run_id"]))
+    assert [(row.status, row.check_count) for row in results] == [
+        ("COMPLETED", 0),
+        ("RUNNING", 100),
+    ]
+    result = get_run(database_client, headers, directory)
+    assert result["finished_at"] is not None
+    assert result["skipped_location_ids"] == [101, 102, 103]
+    assert result["config"]["locations"][0] == {
+        "location_id": 101,
+        "external_place_id": None,
+        "grid": None,
+    }
+    assert get_run(database_client, headers, maps)["skipped_location_ids"] == [101]
+    query(
+        schema,
+        "UPDATE tracking_runs SET status='FAILED' WHERE id=:id",
+        {"id": runs["fake_catalog_3"]["run_id"]},
+    )
+    assert get_run(database_client, headers, maps)["check_count"] == 100
 
 
 @pytest.mark.parametrize(
-    ("key_headers", "body"),
+    "left,right,same",
     [
-        ([], b""),
-        ([("Idempotency-Key", "")], b""),
-        ([("Idempotency-Key", "a" * 129)], b""),
-        ([("Idempotency-Key", "with space")], b""),
-        ([("Idempotency-Key", "a"), ("Idempotency-Key", "b")], b""),
-        ([("Idempotency-Key", "valid")], b'{"config_version": 1}'),
-        ([("Idempotency-Key", "valid")], b'{"tenant_id": 2}'),
-        ([("Idempotency-Key", "valid")], b"{}"),
-        ([("Idempotency-Key", "valid")], b"null"),
+        (["fake_maps"], ["fake_maps"], True),
+        (["fake_maps"], ["fake_directory"], False),
+        (["fake_maps"], ["fake_maps", "fake_directory"], False),
     ],
 )
-def test_invalid_run_request(
-    public_key_pem, tracker_db_env, headers, key_headers, body
+def test_same_key_race(database_client, projects, headers, schema, left, right, same):
+    barrier = Barrier(2, timeout=10)
+
+    def call(catalogs):
+        barrier.wait()
+        return submit(database_client, headers, command(catalogs))
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        responses = list(executor.map(call, (left, right)))
+    if same:
+        assert [item.status_code for item in responses] == [202, 202]
+        assert responses[0].json() == responses[1].json()
+    else:
+        assert sorted(item.status_code for item in responses) == [202, 409]
+    assert counts(schema)[1:3] == (3, 75)
+
+
+def test_accept_waits_for_patch(
+    database_client, projects, headers, project_headers, monkeypatch
 ):
-    with TestClient(create_app(public_key_pem=public_key_pem)) as client:
-        response = client.post(
-            f"{PROJECTS_PATH}/{uuid4()}/runs",
-            headers=list(headers.items()) + key_headers,
-            content=body,
+    locked, release, accepting = Event(), Event(), Event()
+    original = repository.get_version
+    lock_projects = repository.lock_company_projects
+
+    async def pause_patch(session, project, *, load_content=True):
+        if load_content:
+            locked.set()
+            assert await asyncio.to_thread(release.wait, 10)
+        return await original(session, project, load_content=load_content)
+
+    monkeypatch.setattr(repository, "get_version", pause_patch)
+
+    async def signal_accept(session, tenant_id, company_id):
+        accepting.set()
+        return await lock_projects(session, tenant_id, company_id)
+
+    monkeypatch.setattr(repository, "lock_company_projects", signal_accept)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        patch = executor.submit(
+            database_client.patch,
+            projects["fake_maps"],
+            json={"config_version": 1, "keywords": ["new"]},
+            headers=project_headers,
         )
-    assert response.status_code == 422
+        assert locked.wait(10)
+        run = executor.submit(submit, database_client, headers, command(["fake_maps"]))
+        try:
+            assert accepting.wait(10)
+            with pytest.raises(TimeoutError):
+                run.result(timeout=0.2)
+        finally:
+            release.set()
+        assert patch.result(timeout=10).status_code == 200
+        assert run.result(timeout=10).json()["runs"][0]["config_version"] == 2
 
 
-def test_pinned_config_and_replay_after_patch(
-    database_client, project_path, headers, schema
+def test_grid_insert_race_reuses_complete_cells(schema):
+    async def race():
+        engine = create_async_engine(database_url(), hide_parameters=True)
+        key = GridKey(1, 42, 101, 90_000_000, -180_000_000, 100, 7, 1)
+
+        async def create():
+            async with async_sessionmaker(engine)() as session, session.begin():
+                return await ensure_grid(session, key)
+
+        try:
+            return await asyncio.gather(create(), create())
+        finally:
+            await engine.dispose()
+
+    left, right = run_async(race())
+    assert left == right
+    assert counts(schema)[1:3] == (1, 49)
+
+
+def test_missing_project_and_tenant_isolation(
+    database_client, project_headers, project_payload, headers, schema, private_key_pem
 ):
-    client = database_client
-    start_headers = headers | {"Idempotency-Key": "a" * 128}
-    run_path = f"{project_path}/runs"
-    accepted = client.post(run_path, headers=start_headers)
-    assert accepted.status_code == 202
-    receipt = accepted.json()
-    location = accepted.headers["Location"]
-    assert receipt == {
-        "run_id": receipt["run_id"],
-        "status": "PENDING",
-        "config_version": 1,
-    }
-    assert location == f"{RUNS_PATH}/{receipt['run_id']}"
+    post_project(database_client, project_headers, project_payload)
+    assert submit(database_client, headers, command()).status_code == 404
+    assert counts(schema) == (0, 0, 0, 0)
+    single = submit(database_client, headers, command(["fake_maps"])).json()["runs"][0]
+    other = authorization(
+        private_key_pem, RUNS_WRITE_SCOPE, PROJECTS_READ_SCOPE, tenant_id=2
+    )
+    assert submit(database_client, other, command(["fake_maps"])).status_code == 404
+    assert (
+        database_client.get(
+            f"{RUNS_PATH}/{single['run_id']}", headers=other
+        ).status_code
+        == 404
+    )
 
-    found = client.get(location, headers=headers)
-    assert found.status_code == 200
-    run = found.json()
-    assert run["project_id"] == project_path.rsplit("/", 1)[-1]
-    assert run["status"] == "PENDING"
-    assert datetime.fromisoformat(run["scheduled_at"]).utcoffset() is not None
-    assert run["started_at"] is None and run["finished_at"] is None
-    assert "config_snapshot" not in run
-    config = run["config"]
-    assert config["keywords"] == [
-        {"keyword_id": 0, "text": "Зёрна кофе"},
-        {"keyword_id": 1, "text": "эспрессо"},
+
+def test_abort_third_catalog_is_atomic_and_single_calls_are_independent(
+    database_client, projects, headers, schema
+):
+    query(
+        schema,
+        """CREATE FUNCTION fail_maps() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM tracking_projects WHERE id=NEW.project_id AND catalog_code='fake_maps') THEN
+                RAISE EXCEPTION 'simulated catalog write failure';
+            END IF;
+            RETURN NEW;
+        END $$""",
+    )
+    query(
+        schema,
+        "CREATE TRIGGER fail_maps BEFORE INSERT ON tracking_runs FOR EACH ROW EXECUTE FUNCTION fail_maps()",
+    )
+    with pytest.raises(DBAPIError, match="simulated catalog write failure"):
+        submit(database_client, headers, command())
+    assert counts(schema) == (0, 0, 0, 0)
+    for catalog in ("fake_catalog_3", "fake_directory"):
+        assert (
+            submit(
+                database_client, headers, command([catalog]), key=catalog
+            ).status_code
+            == 202
+        )
+    with pytest.raises(DBAPIError, match="simulated catalog write failure"):
+        submit(database_client, headers, command(["fake_maps"]), key="fake_maps")
+    assert counts(schema) == (2, 3, 75, 0)
+    query(schema, "DROP TRIGGER fail_maps ON tracking_runs")
+    assert submit(database_client, headers, command()).status_code == 202
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"catalogs": []},
+        {"catalogs": ["fake_maps", "fake_maps"]},
+        {"catalogs": ["unknown"]},
+        {"locations": []},
+        {"scheduled_at": "2026-11-26T06:00:00"},
+        {"scheduled_at": 100},
+        {"tenant_id": 1},
+    ],
+)
+def test_invalid_run_command(validation_client, headers, change):
+    assert submit(validation_client, headers, command() | change).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"latitude": 55.7},
+        {"latitude": "90.000001"},
+        {"longitude": "-180.000001"},
+        {"longitude": "1.0000001"},
+        {"listings": {"fake_directory": "wrong"}},
+        {"listings": {"fake_maps": ""}},
+        {"listings": {"fake_maps": "   "}},
+        {"listings": {"fake_maps": "bad\x00id"}},
+        {"location_id": 102},
+    ],
+)
+def test_invalid_location(validation_client, headers, change):
+    data = command(["fake_maps"])
+    data["locations"][0].update(change)
+    assert submit(validation_client, headers, data).status_code == 422
+
+
+def test_endpoint_requires_monolith_scope_and_one_key(
+    validation_client, headers, private_key_pem, rsa_key
+):
+    data = command()
+    assert submit(validation_client, {}, data).status_code == 401
+    read_only = authorization(private_key_pem, PROJECTS_READ_SCOPE)
+    assert submit(validation_client, read_only, data).status_code == 403
+    claims = jwt.decode(
+        headers["Authorization"].split()[1], options={"verify_signature": False}
+    )
+    wrong = jwt.encode(
+        claims | {"sub": "unrelated-service"}, rsa_key, algorithm="RS256"
+    )
+    assert (
+        submit(
+            validation_client, {"Authorization": f"Bearer {wrong}"}, data
+        ).status_code
+        == 403
+    )
+    assert (
+        validation_client.post(
+            INTERNAL_RUNS_PATH, json=data, headers=headers
+        ).status_code
+        == 422
+    )
+    duplicate = [*headers.items(), ("Idempotency-Key", "a"), ("Idempotency-Key", "b")]
+    assert (
+        validation_client.post(
+            INTERNAL_RUNS_PATH, json=data, headers=duplicate
+        ).status_code
+        == 422
+    )
+    for key in ("a,b", "x" * 129):
+        assert submit(validation_client, headers, data, key).status_code == 422
+    assert (
+        validation_client.post(
+            f"/api/v1/projects/{uuid4()}/runs", headers=headers
+        ).status_code
+        == 404
+    )
+
+
+def test_invalid_job_references(database_client, projects, headers, schema):
+    runs = submit(database_client, headers, command()).json()["runs"]
+    first, second = runs[:2]
+    first_id = first["run_id"]
+    run_async(plan(first_id))
+    sample = dict(
+        query(
+            schema,
+            "SELECT * FROM check_jobs WHERE run_id=:id LIMIT 1",
+            {"id": first_id},
+        )[0]
+    )
+    wrong_keyword = get_run(database_client, headers, second)["config"]["keywords"][0][
+        "keyword_id"
     ]
-    assert config["company_id"] == 42
-    assert config["platforms"] == ["fake_maps"]
-    assert config["schedule"] == {"mode": "manual"}
-    assert config["grid"] == {"size": 5, "radius_m": 100}
-    assert [branch["location_id"] for branch in config["locations"]] == [102, 101]
-    assert config["locations"][0] == {
-        "location_id": 102,
-        "external_place_id": "fake_place_102",
-        "catalog_version": 1,
-        "latitude": 55.7645,
-        "longitude": 37.6056,
-    }
+    wrong_grid = next(
+        row["grid"]["id"]
+        for row in get_run(database_client, headers, first)["config"]["locations"]
+        if row["location_id"] != sample["location_id"]
+    )
+    for change, constraint in [
+        ({"keyword_id": wrong_keyword}, "fk_job_keyword_config"),
+        ({"grid_id": wrong_grid}, "fk_job_run_location_grid"),
+        ({"row_no": 999}, "fk_job_geo_point"),
+    ]:
+        # Remove the reference row in the test transaction before replacing it.
+        with schema[1].begin() as conn:
+            with pytest.raises(IntegrityError, match=constraint), conn.begin_nested():
+                conn.execute(text("DELETE FROM check_jobs WHERE id=:id"), sample)
+                conn.execute(
+                    text("""INSERT INTO check_jobs VALUES (
+                    :id,:run_id,:location_id,:config_id,:keyword_id,:grid_id,:row_no,:col_no,:status
+                )"""),
+                    sample | change,
+                )
 
-    updated = client.patch(
-        project_path,
-        headers=headers,
-        json={
-            "config_version": 1,
-            "keywords": ["чай"],
-            "location_ids": [103],
-            "grid": {"size": 7, "radius_m": 10_000},
+
+def test_planner_rollback_after_insert_and_retry(
+    database_client, projects, headers, schema, monkeypatch
+):
+    from apps.tracker.src.tracker.jobs import service
+
+    run = submit(database_client, headers, command(["fake_maps"])).json()["runs"][0]
+    original_count_checks = service.count_checks
+
+    async def fail_after_insert(session, run_id):
+        assert await original_count_checks(session, run_id) == 150
+        raise RuntimeError("interrupted after insert")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "count_checks", fail_after_insert)
+        with pytest.raises(RuntimeError, match="interrupted after insert"):
+            run_async(plan(run["run_id"]))
+    assert counts(schema)[-1] == 0
+    rolled_back = get_run(database_client, headers, run)
+    assert rolled_back["status"] == "PENDING"
+    assert rolled_back["started_at"] is rolled_back["finished_at"] is None
+    assert run_async(plan(run["run_id"]))[0].check_count == 150
+    before = query(schema, "SELECT id FROM check_jobs ORDER BY id")
+    assert run_async(plan(run["run_id"]))[0].check_count == 150
+    assert query(schema, "SELECT id FROM check_jobs ORDER BY id") == before
+
+
+def test_planner_keeps_existing_job_and_counts_complete_plan(
+    database_client, projects, headers, schema
+):
+    run = submit(database_client, headers, command(["fake_maps"])).json()["runs"][0]
+    run_id = UUID(run["run_id"])
+    config = get_run(database_client, headers, run)["config"]
+    location = config["locations"][0]
+    existing_id = uuid4()
+    query(
+        schema,
+        """
+        INSERT INTO check_jobs (
+            id, run_id, location_id, config_id, keyword_id, grid_id, row_no, col_no, status
+        )
+        SELECT :id, id, :location_id, config_id, :keyword_id, :grid_id, 0, 0, 'PENDING'
+        FROM tracking_runs WHERE id = :run_id
+        """,
+        {
+            "id": existing_id,
+            "run_id": run_id,
+            "location_id": location["location_id"],
+            "keyword_id": UUID(config["keywords"][0]["keyword_id"]),
+            "grid_id": UUID(location["grid"]["id"]),
         },
     )
-    assert updated.status_code == 200
-    replay = client.post(run_path, headers=start_headers)
-    assert replay.status_code == 202
-    assert replay.json() == receipt
-    assert replay.headers["Location"] == location
-    assert client.get(location, headers=headers).json() == run
 
-    new_run = client.post(run_path, headers=headers | {"Idempotency-Key": "new"})
-    assert new_run.status_code == 202
-    assert new_run.json()["config_version"] == 2
-    assert new_run.json()["run_id"] != receipt["run_id"]
-    new_config = client.get(new_run.headers["Location"], headers=headers).json()[
-        "config"
-    ]
-    assert new_config["keywords"] == [{"keyword_id": 0, "text": "чай"}]
-    assert new_config["locations"][0]["external_place_id"] == "fake_place_103"
-    assert new_config["grid"] == {"size": 7, "radius_m": 10_000}
-    assert row_count(schema) == 2
+    (result,) = run_async(plan(run["run_id"]))
 
-    name, engine, _ = schema
-    with pytest.raises(IntegrityError) as referenced, engine.begin() as connection:
-        connection.execute(
-            text(f"DELETE FROM {name}.project_config_versions WHERE version = 1")
-        )
-    assert referenced.value.orig.diag.constraint_name == "fk_run_config_version"
-
-
-def test_start_uses_committed_version_after_concurrent_patch(
-    database_client, project_path, headers, monkeypatch
-):
-    patch_locked = Event()
-    post_attempted = asyncio.Event()
-    get_project = projects.get_project
-    get_version = projects.get_version
-
-    async def wait_for_post(session, project, *, load_content=True):
-        if load_content:
-            patch_locked.set()
-            await asyncio.wait_for(post_attempted.wait(), timeout=5)
-        return await get_version(session, project, load_content=load_content)
-
-    async def signal_post(*args, **kwargs):
-        if patch_locked.is_set():
-            post_attempted.set()
-        return await get_project(*args, **kwargs)
-
-    monkeypatch.setattr(projects, "get_version", wait_for_post)
-    monkeypatch.setattr(projects, "get_project", signal_post)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        patch = pool.submit(
-            database_client.patch,
-            project_path,
-            headers=headers,
-            json={"config_version": 1, "keywords": ["чай"]},
-        )
-        assert patch_locked.wait(timeout=5)
-        started = database_client.post(
-            f"{project_path}/runs",
-            headers=headers | {"Idempotency-Key": "race-with-patch"},
-        )
-        assert patch.result(timeout=5).status_code == 200
-
-    assert started.status_code == 202
-    assert started.json()["config_version"] == 2
-    run = database_client.get(started.headers["Location"], headers=headers).json()
-    assert run["config"]["keywords"] == [{"keyword_id": 0, "text": "чай"}]
-
-
-def test_run_tenant_isolation(database_client, project_path, headers, auth, schema):
-    client = database_client
-    key = {"Idempotency-Key": "tenant-check"}
-    start = client.post(f"{project_path}/runs", headers=headers | key)
-    assert start.status_code == 202
-    foreign = auth(PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE, tenant_id=2) | {
-        "X-Tenant-ID": "1"
-    }
-    missing = client.post(f"{PROJECTS_PATH}/{uuid4()}/runs", headers=headers | key)
-    denied = client.post(f"{project_path}/runs", headers=foreign | key)
-    assert missing.status_code == denied.status_code == 404
-    assert missing.json() == denied.json()
-    missing = client.get(f"{RUNS_PATH}/{uuid4()}", headers=headers)
-    denied = client.get(start.headers["Location"], headers=foreign)
-    assert missing.status_code == denied.status_code == 404
-    assert missing.json() == denied.json()
-    assert row_count(schema) == 1
-
-
-@pytest.mark.parametrize("radius", [99, 10_001])
-def test_legacy_grid_must_be_updated_for_new_run(
-    database_client, project_path, headers, schema, radius
-):
-    name, engine, _ = schema
-    with engine.begin() as connection:
-        connection.execute(
-            text(f"UPDATE {name}.project_config_versions SET radius_m = :radius"),
-            {"radius": radius},
-        )
-    assert (
-        database_client.get(project_path, headers=headers).json()["grid"]["radius_m"]
-        == radius
-    )
-    start_headers = headers | {"Idempotency-Key": "fix-and-retry"}
-    rejected = database_client.post(f"{project_path}/runs", headers=start_headers)
-    assert rejected.status_code == 409
-    assert row_count(schema) == 0
-    repaired = database_client.patch(
-        project_path,
-        headers=headers,
-        json={"config_version": 1, "grid": {"size": 7, "radius_m": 10_000}},
-    )
-    assert repaired.status_code == 200
-    accepted = database_client.post(f"{project_path}/runs", headers=start_headers)
-    assert accepted.status_code == 202
-    assert accepted.json()["config_version"] == 2
-
-
-def test_concurrent_same_key_and_100_requests_one_run(
-    database_client, project_path, headers, schema, monkeypatch
-):
-    barrier = asyncio.Barrier(2)
-    get_project = projects.get_project
-
-    async def concurrent_get(*args, **kwargs):
-        assert kwargs["lock"] is True
-        await asyncio.wait_for(barrier.wait(), timeout=5)
-        return await get_project(*args, **kwargs)
-
-    def post_run(_):
-        return database_client.post(
-            f"{project_path}/runs", headers=headers | {"Idempotency-Key": "same"}
-        )
-
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        with monkeypatch.context() as patch:
-            patch.setattr(projects, "get_project", concurrent_get)
-            responses = list(pool.map(post_run, range(2)))
-        responses.extend(pool.map(post_run, range(98)))
-
-    assert {result.status_code for result in responses} == {202}
-    assert len({result.json()["run_id"] for result in responses}) == 1
-    assert len({result.headers["Location"] for result in responses}) == 1
-    assert row_count(schema) == 1
-
-    new_run = database_client.post(
-        f"{project_path}/runs", headers=headers | {"Idempotency-Key": "another"}
-    )
-    assert new_run.status_code == 202
-    assert new_run.json()["run_id"] != responses[0].json()["run_id"]
-    assert row_count(schema) == 2
-
-    name, engine, _ = schema
-    with pytest.raises(IntegrityError) as duplicate, engine.begin() as connection:
-        connection.execute(
-            text(
-                f"UPDATE {name}.tracking_runs SET idempotency_key = 'same' WHERE id = :id"
-            ),
-            {"id": new_run.json()["run_id"]},
-        )
-    assert duplicate.value.orig.diag.constraint_name == "uq_run_project_key"
-
-
-def test_rollback_after_insert_allows_retry(
-    database_client, project_path, headers, schema
-):
-    def fail_after_insert(session, flush_context):
-        raise RuntimeError("test failure after flush")
-
-    session_class = database_client.app.state.sessions.class_.sync_session_class
-    start_headers = headers | {"Idempotency-Key": "retry"}
-    event.listen(session_class, "after_flush_postexec", fail_after_insert)
-    try:
-        with pytest.raises(RuntimeError, match="test failure after flush"):
-            database_client.post(f"{project_path}/runs", headers=start_headers)
-    finally:
-        event.remove(session_class, "after_flush_postexec", fail_after_insert)
-
-    assert row_count(schema) == 0
-    accepted = database_client.post(f"{project_path}/runs", headers=start_headers)
-    assert accepted.status_code == 202
-    assert row_count(schema) == 1
-
-
-def test_run_migration_downgrade_and_upgrade(
-    database_client, project_path, headers, schema
-):
-    name, engine, config = schema
-    start = database_client.post(
-        f"{project_path}/runs",
-        headers=headers | {"Idempotency-Key": "before-downgrade"},
-    )
-    assert start.status_code == 202
-    command.downgrade(config, "0002")
-    with engine.connect() as connection:
-        assert (
-            connection.execute(
-                text("SELECT to_regclass(:table)"), {"table": f"{name}.tracking_runs"}
-            ).scalar_one()
-            is None
-        )
-        assert (
-            connection.execute(
-                text(f"SELECT count(*) FROM {name}.tracking_projects")
-            ).scalar_one()
-            == 1
-        )
-    command.upgrade(config, "0003")
-    assert row_count(schema) == 0
-    assert database_client.get(project_path, headers=headers).status_code == 200
-    command.check(config)
+    assert (result.status, result.check_count) == ("RUNNING", 150)
+    assert counts(schema)[-1] == 150
+    assert query(
+        schema, "SELECT id FROM check_jobs WHERE id = :id", {"id": existing_id}
+    ) == [{"id": existing_id}]

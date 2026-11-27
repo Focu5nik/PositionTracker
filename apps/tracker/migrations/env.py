@@ -2,8 +2,8 @@ from alembic import context
 from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
 
-from apps.tracker.src.tracker.core.db import database_url
-from apps.tracker.src.tracker.projects.models import Base
+from apps.tracker.src.tracker.core.db import Base, database_url
+from apps.tracker.src.tracker.jobs import models as job_models  # noqa: F401
 from apps.tracker.src.tracker.projects.runs import models as run_models  # noqa: F401
 
 

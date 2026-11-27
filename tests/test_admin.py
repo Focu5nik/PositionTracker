@@ -5,7 +5,13 @@ from django.contrib.auth.models import Permission
 from django.test import Client
 from django.urls import reverse
 
-from apps.monolith.catalog.models import Company, Location, Membership, Tenant
+from apps.monolith.catalog.models import (
+    Company,
+    Location,
+    LocationListing,
+    Membership,
+    Tenant,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -44,7 +50,10 @@ def test_superuser_can_sign_in_to_admin_and_add_a_branch():
         "name": "New branch",
         "latitude": "55.755800",
         "longitude": "37.617600",
-        "fake_external_place_id": "fake_place_900",
+        "listings-TOTAL_FORMS": "1",
+        "listings-INITIAL_FORMS": "0",
+        "listings-0-catalog_code": "fake_maps",
+        "listings-0-external_place_id": "fake_place_900",
         "version": "1",
         "is_active": "on",
         "_save": "Save",
@@ -56,6 +65,13 @@ def test_superuser_can_sign_in_to_admin_and_add_a_branch():
         == 302
     )
     assert Location.objects.filter(company=company, name="New branch").exists()
+    assert LocationListing.objects.get().external_place_id == "fake_place_900"
+    duplicate = browser.post(
+        add_url, {**branch, "name": "Duplicate", "csrfmiddlewaretoken": csrf}
+    )
+    assert duplicate.status_code == 200
+    assert b"already assigned" in duplicate.content
+    assert Location.objects.count() == LocationListing.objects.count() == 1
 
 
 @pytest.mark.parametrize("role", [Membership.Role.OWNER, Membership.Role.VIEWER])

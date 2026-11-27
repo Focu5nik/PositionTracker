@@ -3,7 +3,7 @@ from math import atan2, degrees, hypot
 
 from geographiclib.geodesic import Geodesic
 
-from ..domain.grid import MAX_RADIUS_M, MIN_RADIUS_M, validate_grid_size
+from ..domain.grid import validate_grid_size, validate_radius
 
 
 @dataclass(frozen=True)
@@ -23,13 +23,7 @@ def build_grid(
     if type(center_lon) not in (int, float) or not -180 <= center_lon <= 180:
         raise ValueError("Center longitude must be between -180 and 180")
     validate_grid_size(size)
-    if (
-        type(radius_m) not in (int, float)
-        or not MIN_RADIUS_M <= radius_m <= MAX_RADIUS_M
-    ):
-        raise ValueError(
-            f"Grid radius must be between {MIN_RADIUS_M} and {MAX_RADIUS_M} meters"
-        )
+    radius_m = validate_radius(radius_m)
 
     middle = size // 2
     step = radius_m / middle

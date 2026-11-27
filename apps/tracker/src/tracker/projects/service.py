@@ -1,24 +1,18 @@
 from uuid import UUID, uuid4
 
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from apps.tracker_contract import CatalogCode
+
+from ..domain.grid import GEOMETRY_VERSION
 from . import repository
-from .location_reader import CatalogLocation, MonolithLocationReader
-from .models import (
-    ProjectConfigVersion,
-    ProjectKeyword,
-    ProjectLocation,
-    TrackingProject,
-)
-from .schemas import (
-    Grid,
-    ManualSchedule,
-    Platform,
-    ProjectConfig,
-    ProjectCreate,
-    ProjectPatch,
-    ProjectRead,
-)
+from .models import ProjectConfigVersion, ProjectKeyword, TrackingProject
+from .schemas import Grid, ProjectConfig, ProjectCreate, ProjectPatch, ProjectRead
+
+
+class ProjectAlreadyExists(Exception):
+    pass
 
 
 class ProjectVersionConflict(Exception):
@@ -27,39 +21,25 @@ class ProjectVersionConflict(Exception):
 
 
 def make_snapshot(
-    version: int, config: ProjectConfig, locations: list[CatalogLocation]
+    project: TrackingProject, config: ProjectConfig
 ) -> ProjectConfigVersion:
     return ProjectConfigVersion(
-        version=version,
+        id=uuid4(),
+        project_id=project.id,
+        version_no=project.config_version,
         grid_size=config.grid.size,
         radius_m=config.grid.radius_m,
-        platform=config.platforms[0].value,
-        schedule_mode=config.schedule.mode,
+        geometry_version=GEOMETRY_VERSION,
         keywords=[
-            ProjectKeyword(text=text, position=position)
-            for position, text in enumerate(config.keywords)
-        ],
-        locations=[
-            ProjectLocation(
-                location_id=location.location_id,
-                position=position,
-                external_place_id=location.external_place_id,
-                latitude=location.latitude,
-                longitude=location.longitude,
-                catalog_version=location.version,
-            )
-            for position, location in enumerate(locations)
+            ProjectKeyword(id=uuid4(), text=text) for text in sorted(config.keywords)
         ],
     )
 
 
 def snapshot_config(snapshot: ProjectConfigVersion) -> ProjectConfig:
     return ProjectConfig(
-        location_ids=[location.location_id for location in snapshot.locations],
-        keywords=[keyword.text for keyword in snapshot.keywords],
-        platforms=[Platform(snapshot.platform)],
+        keywords=sorted(keyword.text for keyword in snapshot.keywords),
         grid=Grid(size=snapshot.grid_size, radius_m=snapshot.radius_m),
-        schedule=ManualSchedule.model_validate({"mode": snapshot.schedule_mode}),
     )
 
 
@@ -68,28 +48,32 @@ def project_response(project: TrackingProject, config: ProjectConfig) -> Project
         id=project.id,
         tenant_id=project.tenant_id,
         company_id=project.company_id,
+        catalog_code=CatalogCode(project.catalog_code),
         config_version=project.config_version,
-        location_ids=config.location_ids,
-        keywords=config.keywords,
-        platforms=config.platforms,
+        keywords=sorted(config.keywords),
         grid=config.grid,
-        schedule=config.schedule,
     )
 
 
 async def create_project(
-    session: AsyncSession,
-    reader: MonolithLocationReader,
-    tenant_id: int,
-    data: ProjectCreate,
+    session: AsyncSession, tenant_id: int, data: ProjectCreate
 ) -> ProjectRead:
-    locations = reader.resolve(tenant_id, data.company_id, data.location_ids)
-    project = TrackingProject(
-        id=uuid4(), tenant_id=tenant_id, company_id=data.company_id, config_version=1
-    )
-    project.versions = [make_snapshot(project.config_version, data, locations)]
     async with session.begin():
-        session.add(project)
+        project = await session.scalar(
+            insert(TrackingProject)
+            .values(
+                id=uuid4(),
+                tenant_id=tenant_id,
+                company_id=data.company_id,
+                catalog_code=data.catalog_code,
+                config_version=1,
+            )
+            .on_conflict_do_nothing(constraint="uq_project_catalog")
+            .returning(TrackingProject)
+        )
+        if project is None:
+            raise ProjectAlreadyExists
+        session.add(make_snapshot(project, data))
         return project_response(project, data)
 
 
@@ -97,7 +81,9 @@ async def read_project(
     session: AsyncSession, tenant_id: int, project_id: UUID
 ) -> ProjectRead:
     async with session.begin():
-        project = await repository.get_project(session, tenant_id, project_id)
+        project = await repository.get_project_with_current_config(
+            session, tenant_id, project_id
+        )
         return project_response(project, snapshot_config(project.current_config))
 
 
@@ -111,47 +97,19 @@ async def list_projects(session: AsyncSession, tenant_id: int) -> list[ProjectRe
 
 
 async def update_project(
-    session: AsyncSession,
-    reader: MonolithLocationReader,
-    tenant_id: int,
-    project_id: UUID,
-    patch: ProjectPatch,
+    session: AsyncSession, tenant_id: int, project_id: UUID, patch: ProjectPatch
 ) -> ProjectRead:
     async with session.begin():
-        project = await repository.get_project(
-            session, tenant_id, project_id, lock=True
-        )
+        project = await repository.lock_project(session, tenant_id, project_id)
         if patch["config_version"] != project.config_version:
             raise ProjectVersionConflict(project.config_version)
 
-        snapshot = await repository.get_version(session, project)
-        current = snapshot_config(snapshot)
-        grid = patch.get("grid", current.grid)
+        current = snapshot_config(await repository.get_version(session, project))
         config = ProjectConfig(
-            location_ids=patch.get("location_ids", current.location_ids),
-            keywords=patch.get("keywords", current.keywords),
-            platforms=patch.get("platforms", current.platforms),
-            grid=Grid(size=grid.size, radius_m=grid.radius_m),
-            schedule=patch.get("schedule", current.schedule),
+            keywords=sorted(patch.get("keywords", current.keywords)),
+            grid=patch.get("grid", current.grid),
         )
         if config != current:
-            if config.location_ids != current.location_ids:
-                locations = reader.resolve(
-                    tenant_id, project.company_id, config.location_ids
-                )
-            else:
-                locations = [
-                    CatalogLocation(
-                        location_id=location.location_id,
-                        latitude=location.latitude,
-                        longitude=location.longitude,
-                        external_place_id=location.external_place_id,
-                        version=location.catalog_version,
-                    )
-                    for location in snapshot.locations
-                ]
             project.config_version += 1
-            new_snapshot = make_snapshot(project.config_version, config, locations)
-            new_snapshot.project = project
-            session.add(new_snapshot)
+            session.add(make_snapshot(project, config))
         return project_response(project, config)

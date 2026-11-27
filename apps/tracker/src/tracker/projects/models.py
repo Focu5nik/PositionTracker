@@ -5,44 +5,52 @@ from uuid import UUID
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
-    Float,
     ForeignKey,
     ForeignKeyConstraint,
-    Index,
     String,
     UniqueConstraint,
     and_,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
 
-
-class Base(DeclarativeBase):
-    pass
+from ..core.db import Base
 
 
 class TrackingProject(Base):
     __tablename__ = "tracking_projects"
     __table_args__ = (
-        Index("ix_tracking_projects_tenant_id_id", "tenant_id", "id"),
+        UniqueConstraint(
+            "tenant_id", "company_id", "catalog_code", name="uq_project_catalog"
+        ),
         CheckConstraint(
             "tenant_id > 0 AND company_id > 0", name="ck_project_catalog_ids"
         ),
-        CheckConstraint("config_version > 0", name="ck_project_config_version"),
+        CheckConstraint(
+            "catalog_code IN ('fake_maps', 'fake_directory', 'fake_catalog_3')",
+            name="ck_project_catalog_code",
+        ),
+        ForeignKeyConstraint(
+            ["id", "config_version"],
+            [
+                "project_config_versions.project_id",
+                "project_config_versions.version_no",
+            ],
+            use_alter=True,
+            deferrable=True,
+            initially="DEFERRED",
+            name="fk_project_current_version",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
     tenant_id: Mapped[int] = mapped_column(BigInteger)
     company_id: Mapped[int] = mapped_column(BigInteger)
+    catalog_code: Mapped[str] = mapped_column(String(32))
     config_version: Mapped[int] = mapped_column(BigInteger)
-    versions: Mapped[list[ProjectConfigVersion]] = relationship(
-        back_populates="project",
-        passive_deletes="all",
-        lazy="raise",
-    )
     current_config: Mapped[ProjectConfigVersion] = relationship(
         primaryjoin=lambda: and_(
-            TrackingProject.id == ProjectConfigVersion.project_id,
-            TrackingProject.config_version == ProjectConfigVersion.version,
+            TrackingProject.id == foreign(ProjectConfigVersion.project_id),
+            TrackingProject.config_version == ProjectConfigVersion.version_no,
         ),
         uselist=False,
         viewonly=True,
@@ -53,82 +61,35 @@ class TrackingProject(Base):
 class ProjectConfigVersion(Base):
     __tablename__ = "project_config_versions"
     __table_args__ = (
-        CheckConstraint("version > 0", name="ck_config_version"),
+        UniqueConstraint("project_id", "version_no", name="uq_config_project_version"),
+        UniqueConstraint("project_id", "id", name="uq_config_project_id"),
+        CheckConstraint("version_no > 0", name="ck_config_version"),
         CheckConstraint("grid_size IN (3, 5, 7)", name="ck_config_grid_size"),
         CheckConstraint(
-            "radius_m > 0 AND radius_m < CAST('Infinity' AS DOUBLE PRECISION)",
-            name="ck_config_radius_m",
+            "radius_m IN (100, 200, 500, 1000, 2000, 10000)", name="ck_config_radius_m"
         ),
-        CheckConstraint("platform = 'fake_maps'", name="ck_config_platform"),
-        CheckConstraint("schedule_mode = 'manual'", name="ck_config_schedule_mode"),
+        CheckConstraint("geometry_version > 0", name="ck_config_geometry_version"),
     )
 
-    project_id: Mapped[UUID] = mapped_column(
-        ForeignKey("tracking_projects.id", ondelete="CASCADE"), primary_key=True
-    )
-    version: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("tracking_projects.id"))
+    version_no: Mapped[int] = mapped_column(BigInteger)
     grid_size: Mapped[int]
-    radius_m: Mapped[float] = mapped_column(Float(53))
-    platform: Mapped[str] = mapped_column(String(32))
-    schedule_mode: Mapped[str] = mapped_column(String(16))
-    project: Mapped[TrackingProject] = relationship(
-        back_populates="versions", lazy="raise"
-    )
+    radius_m: Mapped[int]
+    geometry_version: Mapped[int]
     keywords: Mapped[list[ProjectKeyword]] = relationship(
-        cascade="all, delete-orphan", order_by="ProjectKeyword.position", lazy="raise"
-    )
-    locations: Mapped[list[ProjectLocation]] = relationship(
-        cascade="all, delete-orphan", order_by="ProjectLocation.position", lazy="raise"
+        order_by="ProjectKeyword.text", lazy="raise"
     )
 
 
 class ProjectKeyword(Base):
     __tablename__ = "project_keywords"
     __table_args__ = (
-        ForeignKeyConstraint(
-            ["project_id", "version"],
-            ["project_config_versions.project_id", "project_config_versions.version"],
-            name="fk_keyword_config_version",
-            ondelete="CASCADE",
-        ),
-        UniqueConstraint(
-            "project_id", "version", "position", name="uq_keyword_position"
-        ),
-        CheckConstraint("position >= 0", name="ck_keyword_position"),
-        CheckConstraint("char_length(text) > 0", name="ck_keyword_text"),
+        UniqueConstraint("config_id", "text", name="uq_keyword_config_text"),
+        UniqueConstraint("config_id", "id", name="uq_keyword_config_id"),
+        CheckConstraint("length(text) > 0", name="ck_keyword_text"),
     )
 
-    project_id: Mapped[UUID] = mapped_column(primary_key=True)
-    version: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    text: Mapped[str] = mapped_column(String(200), primary_key=True)
-    position: Mapped[int]
-
-
-class ProjectLocation(Base):
-    __tablename__ = "project_locations"
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["project_id", "version"],
-            ["project_config_versions.project_id", "project_config_versions.version"],
-            name="fk_location_config_version",
-            ondelete="CASCADE",
-        ),
-        UniqueConstraint(
-            "project_id", "version", "position", name="uq_location_position"
-        ),
-        CheckConstraint("position >= 0", name="ck_location_position"),
-        CheckConstraint(
-            "location_id > 0 AND catalog_version > 0", name="ck_location_catalog_ids"
-        ),
-        CheckConstraint("latitude BETWEEN -90 AND 90", name="ck_location_latitude"),
-        CheckConstraint("longitude BETWEEN -180 AND 180", name="ck_location_longitude"),
-    )
-
-    project_id: Mapped[UUID] = mapped_column(primary_key=True)
-    version: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    location_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    position: Mapped[int]
-    external_place_id: Mapped[str] = mapped_column(String(255))
-    latitude: Mapped[float] = mapped_column(Float(53))
-    longitude: Mapped[float] = mapped_column(Float(53))
-    catalog_version: Mapped[int] = mapped_column(BigInteger)
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    config_id: Mapped[UUID] = mapped_column(ForeignKey("project_config_versions.id"))
+    text: Mapped[str] = mapped_column(String(200))

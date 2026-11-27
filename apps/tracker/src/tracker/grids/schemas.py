@@ -1,8 +1,8 @@
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 
-from ..domain.grid import MAX_RADIUS_M, MIN_RADIUS_M, validate_grid_size
+from ..domain.grid import validate_grid_size, validate_radius
 from .geometry import GeoPoint
 
 Latitude = Annotated[float, Field(strict=True, ge=-90, le=90, allow_inf_nan=False)]
@@ -14,9 +14,7 @@ class GridPreviewRequest(BaseModel):
     center_lat: Latitude
     center_lon: Longitude
     size: Annotated[int, Field(strict=True), AfterValidator(validate_grid_size)]
-    radius_m: Annotated[
-        float, Field(strict=True, ge=MIN_RADIUS_M, le=MAX_RADIUS_M, allow_inf_nan=False)
-    ]
+    radius_m: Annotated[int, BeforeValidator(validate_radius)]
 
 
 class GridPreviewResponse(BaseModel):
