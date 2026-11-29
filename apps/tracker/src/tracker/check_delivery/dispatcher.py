@@ -5,44 +5,25 @@ from uuid import UUID
 
 from amqp.exceptions import AMQPError, MessageNacked  # type: ignore[import-untyped]
 from kombu.exceptions import KombuError
-from sqlalchemy import create_engine, func, select, update
+from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ..core.db import database_url
-from .models import CheckJob, RequestedJob
+from ..jobs.outbox import mark_published, next_command
 
 log = logging.getLogger(__name__)
 
 
 def dispatch_one(session: Session, publish: Callable[[UUID, int], None]) -> bool:
     with session.begin():
-        command = session.execute(
-            select(RequestedJob.check_id, RequestedJob.attempt_no)
-            .join(CheckJob, RequestedJob.check_id == CheckJob.id)
-            .where(
-                RequestedJob.published_at.is_(None),
-                RequestedJob.available_at <= func.now(),
-                CheckJob.status == "PENDING",
-                CheckJob.attempt_no == RequestedJob.attempt_no,
-            )
-            .order_by(RequestedJob.available_at, RequestedJob.check_id, RequestedJob.attempt_no)
-            .limit(1)
-        ).one_or_none()
+        command = next_command(session)
     if command is None:
         return False
     check_id, attempt_no = command
     publish(check_id, attempt_no)
     with session.begin():
-        session.execute(
-            update(RequestedJob)
-            .where(
-                RequestedJob.check_id == check_id,
-                RequestedJob.attempt_no == attempt_no,
-                RequestedJob.published_at.is_(None),
-            )
-            .values(published_at=func.now())
-        )
+        mark_published(session, check_id, attempt_no)
     return True
 
 

@@ -459,7 +459,7 @@ def test_invalid_job_references(database_client, projects, headers, schema):
 def test_planner_rollback_after_insert_and_retry(
     database_client, projects, headers, schema, monkeypatch
 ):
-    from apps.tracker.src.tracker.jobs import service
+    from apps.tracker.src.tracker.jobs.planning import service
 
     run = submit(database_client, headers, command(["fake_maps"])).json()["runs"][0]
     original_count_checks = service.count_checks

@@ -5,14 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from apps.tracker.src.tracker.jobs.provider import (
-    FakeProvider,
+from apps.tracker.src.tracker.jobs.ranking import PositionOutcome, detect_position
+from apps.tracker.src.tracker.providers.contract import (
     SearchItem,
     SearchRequest,
     SearchResult,
     TemporaryProviderError,
 )
-from apps.tracker.src.tracker.jobs.ranking import PositionOutcome, detect_position
+from apps.tracker.src.tracker.providers.fake import FakeProvider
 from apps.tracker_contract import CatalogCode
 
 FIXTURE = json.loads(

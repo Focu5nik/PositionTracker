@@ -1,7 +1,3 @@
-import os
-import subprocess
-import sys
-from pathlib import Path
 from uuid import uuid4
 
 import httpx2
@@ -27,6 +23,7 @@ from apps.tracker_contract import (
 
 from .test_tracker_projects import authorization, post_project
 from .test_tracker_runs import CATALOGS, counts, get_run
+from .tracker_process import process, wait_until
 
 
 @pytest.fixture
@@ -182,7 +179,7 @@ def test_only_session_owner_can_send_valid_selection(
 
 @pytest.mark.django_db(transaction=True)
 def test_browser_to_tracker_to_planner(
-    schema, tracker_over_http, settings, private_key_pem, monkeypatch
+    schema, tracker_over_http, settings, private_key_pem, monkeypatch, tmp_path
 ):
     settings.TRACKER_BASE_URL = tracker_over_http
     settings.TRACKER_PRIVATE_KEY = private_key_pem
@@ -217,17 +214,9 @@ def test_browser_to_tracker_to_planner(
 
         runs = response.json()["runs"]
         assert [run["catalog_code"] for run in runs] == sorted(CATALOGS)
-        env = os.environ | {"PYTHONPATH": str(Path("apps/tracker/src").resolve())}
+        with process("tracker.jobs.planning.poller", tmp_path / "planner.log") as planner:
+            wait_until(lambda: counts(schema)[-1] == 450, planner)
         for run in runs:
-            result = subprocess.run(
-                [sys.executable, "-m", "tracker.jobs.plan", "--run-id", run["run_id"]],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            assert result.returncode == 0, result.stderr
-            assert "RUNNING checks=150" in result.stdout
             report = get_run(tracker, read, run)
             assert report["check_count"] == 150
             assert report["skipped_location_ids"] == []

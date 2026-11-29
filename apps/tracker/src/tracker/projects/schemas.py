@@ -12,7 +12,7 @@ from pydantic import (
 
 from apps.tracker_contract import CatalogCode, CatalogId, require_unique
 
-from ..domain.grid import validate_grid_size, validate_radius
+from ..grids.rules import validate_grid_size, validate_radius
 
 MAX_KEYWORDS = 50
 

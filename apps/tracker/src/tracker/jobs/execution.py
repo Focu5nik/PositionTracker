@@ -1,21 +1,16 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from ..grids.service import read_point_coordinates
-from ..projects.runs.planning import read_run_check_inputs
+from ..projects.runs import read_run_check_inputs
+from ..providers.contract import ProviderPort, SearchRequest, SearchResult
 from .models import CheckJob, PositionObservation
-from .provider import ProviderPort, SearchRequest, SearchResult, fixture_top_n
 from .ranking import detect_position
 
 
 class CheckNotFound(Exception):
-    pass
-
-
-class CheckNotExecutable(Exception):
     pass
 
 
@@ -26,39 +21,29 @@ class CheckExecution:
     attempt_no: int
 
 
-async def execute_check(
-    session: AsyncSession, check_id: UUID, provider: ProviderPort
-) -> PositionObservation:
-    prepared = await session.run_sync(prepare_check, check_id)
-    if isinstance(prepared, PositionObservation):
-        return prepared
-    if prepared is None:
-        raise CheckNotExecutable(check_id)
-    result = provider.search(prepared.request)
-    observation = await session.run_sync(save_observation, check_id, prepared, result)
-    if observation is None:
-        raise CheckNotExecutable(check_id)
-    return observation
-
-
-def execute_delivery(
-    session: Session, check_id: UUID, attempt_no: int, provider: ProviderPort
-) -> None:
-    prepared = prepare_check(session, check_id, attempt_no=attempt_no)
+def execute_check(
+    session: Session,
+    check_id: UUID,
+    attempt_no: int,
+    provider: ProviderPort,
+    *,
+    top_n: int,
+) -> PositionObservation | None:
+    prepared = prepare_check(session, check_id, attempt_no=attempt_no, top_n=top_n)
     if not isinstance(prepared, CheckExecution):
-        return
+        return prepared
     result = provider.search(prepared.request)
-    save_observation(session, check_id, prepared, result)
+    return save_observation(session, check_id, prepared, result)
 
 
 def prepare_check(
-    session: Session, check_id: UUID, *, attempt_no: int | None = None
+    session: Session, check_id: UUID, *, top_n: int, attempt_no: int
 ) -> CheckExecution | PositionObservation | None:
     with session.begin():
         job = session.get(CheckJob, check_id)
         if job is None:
             raise CheckNotFound(check_id)
-        if attempt_no is not None and job.attempt_no != attempt_no:
+        if job.attempt_no != attempt_no:
             return None
         if job.status == "SUCCEEDED":
             observation = session.get(PositionObservation, check_id)
@@ -85,7 +70,7 @@ def prepare_check(
             row_no=job.row_no,
             col_no=job.col_no,
             target_place_id=inputs.external_place_id,
-            top_n=fixture_top_n(),
+            top_n=top_n,
         )
         return CheckExecution(inputs.tenant_id, request, job.attempt_no)
 

@@ -1,10 +1,13 @@
+from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import contains_eager, joinedload, selectinload
+from sqlalchemy.orm import Session, contains_eager, joinedload, selectinload
 
-from ..models import ProjectConfigVersion, TrackingProject
+from apps.tracker_contract import CatalogCode
+
+from ..models import ProjectConfigVersion, ProjectKeyword, TrackingProject
 from .models import RunLocation, TrackingRun
 
 
@@ -47,3 +50,37 @@ async def find_run(
         return None
     run, company_id, catalog_code = row
     return run, company_id, catalog_code
+
+
+@dataclass(frozen=True)
+class RunCheckInputs:
+    tenant_id: int
+    catalog_code: CatalogCode
+    keyword: str
+    external_place_id: str
+
+
+def read_run_check_inputs(
+    session: Session, run_id: UUID, location_id: int, keyword_id: UUID
+) -> RunCheckInputs:
+    result = session.execute(
+        select(
+            TrackingProject.tenant_id,
+            TrackingProject.catalog_code,
+            ProjectKeyword.text,
+            RunLocation.external_place_id,
+        )
+        .select_from(TrackingRun)
+        .join(TrackingProject, TrackingProject.id == TrackingRun.project_id)
+        .join(RunLocation, RunLocation.run_id == TrackingRun.id)
+        .join(ProjectKeyword, ProjectKeyword.config_id == TrackingRun.config_id)
+        .where(
+            TrackingRun.id == run_id,
+            RunLocation.location_id == location_id,
+            ProjectKeyword.id == keyword_id,
+        )
+    )
+    tenant_id, catalog, keyword, external_place_id = result.one()
+    if external_place_id is None:
+        raise RuntimeError("A planned check requires a pinned listing")
+    return RunCheckInputs(tenant_id, CatalogCode(catalog), keyword, external_place_id)

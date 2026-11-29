@@ -1,3 +1,3 @@
-from .service import plan_run
+from .planning.service import plan_run
 
 __all__ = ["plan_run"]

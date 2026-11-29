@@ -7,9 +7,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from ..domain.grid import GEOMETRY_VERSION
 from .geometry import build_grid
 from .models import GeoPoint, LocationGrid
+from .rules import GEOMETRY_VERSION
 
 
 @dataclass(frozen=True, order=True)

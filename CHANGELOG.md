@@ -5,6 +5,7 @@
 - Planner автоматически подбирает принятые Run и одной транзакцией создаёт проверки и команды `requested_jobs`. Dispatcher публикует `(check_id, attempt_no)` в RabbitMQ, Celery выполняет проверку через FakeProvider.
 - Миграция `0008` переносит доставку в outbox и заново ставит незавершённые проверки. При повторной доставке worker сохраняет одно наблюдение и атомарно фиксирует `SUCCEEDED`.
 - GET Run возвращает `succeeded_check_count` вместе с `check_count`. Compose поднимает фоновые процессы после применения миграций Tracker.
+- Поисковые провайдеры вынесены в `providers`, Dispatcher и Celery worker — в `check_delivery`. Планировщик автоматически подбирает Run, временный CLI удалён. [ADR-0016](docs/adr/0016-check-packages.md)
 
 ## v0.8 — FakeProvider и Ranking Engine
 

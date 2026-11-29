@@ -14,7 +14,7 @@ from apps.tracker_contract import (
 )
 
 from ...grids.service import GridKey, ensure_grid
-from ...jobs.service import check_progress
+from ...jobs.progress import check_progress
 from .. import repository as projects
 from ..models import ProjectConfigVersion
 from ..schemas import Grid

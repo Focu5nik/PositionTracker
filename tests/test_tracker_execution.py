@@ -7,12 +7,16 @@ import pytest
 from alembic import command as migrations
 from sqlalchemy import inspect
 from sqlalchemy.exc import DBAPIError, IntegrityError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 
-from apps.tracker.src.tracker.core.db import database_url
 from apps.tracker.src.tracker.jobs.execution import CheckNotFound, execute_check
-from apps.tracker.src.tracker.jobs.provider import FakeProvider, TemporaryProviderError
 from apps.tracker.src.tracker.jobs.ranking import PositionOutcome
+from apps.tracker.src.tracker.providers.contract import (
+    SearchItem,
+    SearchResult,
+    TemporaryProviderError,
+)
+from apps.tracker.src.tracker.providers.fake import FakeProvider
 from apps.tracker_contract import PROJECTS_READ_SCOPE, RUNS_WRITE_SCOPE
 
 from .test_tracker_projects import authorization, post_project
@@ -77,17 +81,16 @@ class RecordingProvider:
         return self.adapter.search(request)
 
 
-async def execute(*check_ids, provider):
-    engine = create_async_engine(database_url(), hide_parameters=True)
-    try:
-        async with async_sessionmaker(engine)() as session:
-            def assert_outside_transaction():
-                assert not session.in_transaction()
+def execute(schema, *check_ids, provider, top_n=FIXTURE["top_n"]):
+    with Session(schema[1]) as session:
+        def assert_outside_transaction():
+            assert not session.in_transaction()
 
-            adapter = RecordingProvider(provider, before_search=assert_outside_transaction)
-            return [await execute_check(session, check_id, adapter) for check_id in check_ids]
-    finally:
-        await engine.dispose()
+        adapter = RecordingProvider(provider, before_search=assert_outside_transaction)
+        return [
+            execute_check(session, check_id, 1, adapter, top_n=top_n)
+            for check_id in check_ids
+        ]
 
 
 def persisted_check(schema, check_id):
@@ -107,7 +110,7 @@ def test_executes_fixture_checks_and_persists_expected_statistics(schema, planne
     cases = FIXTURE["cases"]
     jobs = [get_check(schema, run_id, case) for case in cases]
     provider = RecordingProvider(FakeProvider(clock=lambda: OBSERVED_AT))
-    observations = run_async(execute(*(job.id for job in jobs), provider=provider))
+    observations = execute(schema, *(job.id for job in jobs), provider=provider)
     assert len(observations) == len(cases) == len(provider.requests)
     for job, case, observation, request in zip(jobs, cases, observations, provider.requests):
         assert request.top_n == FIXTURE["top_n"]
@@ -148,6 +151,19 @@ def test_executes_fixture_checks_and_persists_expected_statistics(schema, planne
     assert run.status == "RUNNING"
 
 
+def test_execution_uses_supplied_search_window(schema, maps_check):
+    class StubProvider:
+        def search(self, request):
+            assert request.top_n == 1
+            return SearchResult(
+                (SearchItem(request.target_place_id, 1),), 1, OBSERVED_AT, "stub"
+            )
+
+    _, check_id = maps_check
+    [observation] = execute(schema, check_id, provider=StubProvider(), top_n=1)
+    assert (observation.outcome, observation.rank) == ("FOUND", 1)
+
+
 def test_uses_pinned_inputs_and_fallback_for_other_catalogs(
     database_client, project_headers, schema, planned_demo, maps_check
 ):
@@ -166,7 +182,7 @@ def test_uses_pinned_inputs_and_fallback_for_other_catalogs(
         get_check(schema, runs[catalog], FIXTURE["cases"][0]).id
         for catalog in ("fake_directory", "fake_catalog_3")
     ]
-    observations = run_async(execute(check_id, *other_checks, provider=provider))
+    observations = execute(schema, check_id, *other_checks, provider=provider)
     assert [row.rank for row in observations] == [2, 5, 5]
     assert [request.target_place_id for request in provider.requests] == [
         "fake_place_101", "fake_directory_101", "fake_catalog_3_101",
@@ -181,15 +197,15 @@ def test_temporary_failure_leaves_pending_then_retry_and_repeat_succeed(schema, 
     _, check_id = maps_check
     failing = RecordingProvider(FakeProvider(temporary_failure_case="found_rank_2"))
     with pytest.raises(CheckNotFound):
-        run_async(execute(uuid4(), provider=failing))
+        execute(schema, uuid4(), provider=failing)
     assert not failing.requests
     with pytest.raises(TemporaryProviderError):
-        run_async(execute(check_id, provider=failing))
+        execute(schema, check_id, provider=failing)
     row = persisted_check(schema, check_id)
     assert (row.status, row.check_id) == ("PENDING", None)
 
     provider = RecordingProvider(FakeProvider(clock=lambda: OBSERVED_AT))
-    first, repeated = run_async(execute(check_id, check_id, provider=provider))
+    first, repeated = execute(schema, check_id, check_id, provider=provider)
     assert len(provider.requests) == 1
     assert first.check_id == repeated.check_id == check_id
     assert first.rank == repeated.rank == 2
@@ -205,7 +221,7 @@ def test_concurrent_execution_returns_one_canonical_observation(schema, maps_che
             FakeProvider(clock=lambda: OBSERVED_AT + timedelta(seconds=offset)),
             before_search=lambda: ready.wait(timeout=8),
         )
-        [result] = run_async(execute(check_id, provider=provider))
+        [result] = execute(schema, check_id, provider=provider)
         assert len(provider.requests) == 1
         return result
 
@@ -228,7 +244,7 @@ def test_failed_commit_rolls_back_success_and_observation(schema, maps_check):
         FOR EACH ROW EXECUTE FUNCTION fail_observation_commit()
     """)
     with pytest.raises(DBAPIError, match="simulated observation commit failure"):
-        run_async(execute(check_id, provider=FakeProvider()))
+        execute(schema, check_id, provider=FakeProvider())
     row = persisted_check(schema, check_id)
     assert (row.status, row.check_id) == ("PENDING", None)
 
@@ -256,7 +272,7 @@ def test_observation_migration_round_trip_on_populated_v07(schema, maps_check):
     columns = inspect(engine).get_columns("position_observations")
     assert "run_id" not in {column["name"] for column in columns}
     migrations.check(config)
-    [observation] = run_async(execute(check_id, provider=FakeProvider()))
+    [observation] = execute(schema, check_id, provider=FakeProvider())
     assert observation.outcome == PositionOutcome.FOUND
     with pytest.raises(DBAPIError, match="v0.8 downgrade requires no observations"):
         migrations.downgrade(config, "0004")
@@ -268,7 +284,7 @@ def test_observation_migration_round_trip_on_populated_v07(schema, maps_check):
 def test_observation_run_column_round_trip_preserves_existing_results(schema, maps_check):
     run_id, check_id = maps_check
     _, _, config = schema
-    [original] = run_async(execute(check_id, provider=FakeProvider(clock=lambda: OBSERVED_AT)))
+    [original] = execute(schema, check_id, provider=FakeProvider(clock=lambda: OBSERVED_AT))
 
     migrations.downgrade(config, "0005")
     [legacy] = query(
@@ -279,7 +295,7 @@ def test_observation_run_column_round_trip_preserves_existing_results(schema, ma
     assert legacy.run_id == UUID(run_id)
 
     migrations.upgrade(config, "head")
-    [restored] = run_async(execute(check_id, provider=FakeProvider()))
+    [restored] = execute(schema, check_id, provider=FakeProvider())
     assert restored.check_id == original.check_id == check_id
     assert (restored.outcome, restored.rank, restored.observed_at) == (
         original.outcome, original.rank, original.observed_at

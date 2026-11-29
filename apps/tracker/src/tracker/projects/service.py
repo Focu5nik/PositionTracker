@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.tracker_contract import CatalogCode
 
-from ..domain.grid import GEOMETRY_VERSION
+from ..grids.rules import GEOMETRY_VERSION
 from . import repository
 from .models import ProjectConfigVersion, ProjectKeyword, TrackingProject
 from .schemas import Grid, ProjectConfig, ProjectCreate, ProjectPatch, ProjectRead

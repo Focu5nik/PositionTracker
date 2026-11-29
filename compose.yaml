@@ -102,7 +102,7 @@ services:
 
   planner:
     <<: *image
-    command: [python, -m, tracker.jobs.planner]
+    command: [python, -m, tracker.jobs.planning.poller]
     environment: *tracker-db
     depends_on:
       tracker-migrate:
@@ -110,7 +110,7 @@ services:
 
   dispatcher:
     <<: *image
-    command: [python, -m, tracker.jobs.dispatcher]
+    command: [python, -m, tracker.check_delivery.dispatcher]
     environment: *worker-env
     depends_on: &worker-dependencies
       tracker-migrate:
@@ -120,7 +120,7 @@ services:
 
   worker:
     <<: *image
-    command: [celery, -A, tracker.jobs.celery_app, worker, --loglevel=INFO]
+    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO]
     environment: *worker-env
     depends_on: *worker-dependencies
     stop_grace_period: 20s

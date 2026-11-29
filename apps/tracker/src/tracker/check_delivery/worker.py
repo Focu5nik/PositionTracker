@@ -6,9 +6,9 @@ from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session
 
 from ..core.db import database_url
+from ..jobs.execution import CheckNotFound, execute_check
+from ..providers.fake import FakeProvider, fixture_top_n
 from .celery_app import TASK_NAME, app
-from .execution import CheckNotFound, execute_delivery
-from .provider import FakeProvider
 
 log = logging.getLogger(__name__)
 
@@ -42,7 +42,9 @@ def check_position(check_id: str, attempt_no: int) -> None:
     log.info("Processing check check_id=%s attempt_no=%s", check_uuid, attempt_no)
     try:
         with Session(worker_engine()) as session:
-            execute_delivery(session, check_uuid, attempt_no, FakeProvider())
+            execute_check(
+                session, check_uuid, attempt_no, FakeProvider(), top_n=fixture_top_n()
+            )
     except CheckNotFound:
         log.warning("Ignoring missing check check_id=%s", check_uuid)
     except Exception as exc:

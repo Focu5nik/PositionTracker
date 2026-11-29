@@ -7,8 +7,8 @@ from uuid import UUID
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from ..core.db import database_url
-from ..projects.runs.planning import RunNotFound, pending_run_page
+from ...core.db import database_url
+from ...projects.runs.planning import RunNotFound, pending_run_page
 from .service import plan_run
 
 log = logging.getLogger(__name__)

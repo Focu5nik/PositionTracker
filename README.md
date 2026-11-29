@@ -213,11 +213,7 @@ Django передаёт исходный ключ в `POST /internal/v1/tracking
 
 Повтор с тем же ключом и составом каталогов возвращает исходные ID и текущие статусы. Другой состав с тем же ключом даёт `409`. Для нового замера используй новый ключ. Отсутствие проекта одного из выбранных каталогов даёт `404` для пакета.
 
-Planner подхватывает сохранённые `PENDING` Run после старта. Для диагностики можно вручную запланировать один Run по ID. Повтор команды возвращает число существующих заданий.
-
-```powershell
-docker compose exec -T tracker python -m tracker.jobs.plan --run-id $($result.runs[0].run_id)
-```
+После ответа `202` фоновый сервис `planner` сам подбирает Run в статусе `PENDING` и создаёт задания. После перезапуска он подбирает и ранее принятые Run. Ручной CLI появился в v0.7 как временное решение до появления фонового Planner в v0.9.
 
 `GET /api/v1/runs/{id}` со scope `tracker:projects:read` возвращает закреплённые фразы, карточки и сетки, `scheduled_at`, `accepted_at`, `started_at`, `finished_at`, `skipped_location_ids` и два счётчика. `check_count` показывает число запланированных заданий, `succeeded_check_count` — число сохранённых результатов. Когда у непустого Run счётчики сравнялись, результаты всех проверок записаны. Статус такого Run в v0.9 остаётся `RUNNING`. Для филиала без карточки поля `grid` и `external_place_id` равны `null`.
 
@@ -229,7 +225,7 @@ $checkId = '<check_id>'
 import os
 from uuid import UUID
 
-from tracker.jobs.celery_app import CheckPublisher, app
+from tracker.check_delivery.celery_app import CheckPublisher, app
 
 with app.connection_for_write() as connection:
     CheckPublisher(connection)(UUID(os.environ["POSITION_CHECK_ID"]), 1)

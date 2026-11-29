@@ -3,7 +3,7 @@ from math import atan2, degrees, hypot
 
 from geographiclib.geodesic import Geodesic
 
-from ..domain.grid import validate_grid_size, validate_radius
+from .rules import validate_grid_size, validate_radius
 
 
 @dataclass(frozen=True)

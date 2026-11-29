@@ -1,6 +1,4 @@
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import cast
 from uuid import UUID
 
 from sqlalchemy import func, literal, select
@@ -9,8 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.tracker_contract import RunStatus
 
-from ..projects.runs import planning
-from .models import CheckJob, RequestedJob
+from ...projects.runs import planning
+from ..models import CheckJob
+from ..outbox import enqueue_pending_checks
 
 
 @dataclass(frozen=True)
@@ -28,23 +27,12 @@ async def count_checks(session: AsyncSession, run_id: UUID) -> int:
     ) or 0
 
 
-async def check_progress(session: AsyncSession, run_id: UUID) -> tuple[int, int]:
-    result = await session.execute(
-        select(
-            func.count(CheckJob.id),
-            func.count(CheckJob.id).filter(CheckJob.status == "SUCCEEDED"),
-        ).where(CheckJob.run_id == run_id)
-    )
-    total, succeeded = result.one()
-    return total, succeeded
-
-
 async def plan_run(session: AsyncSession, run_id: UUID) -> PlanResult:
     async with session.begin():
         run = await planning.lock_run(session, run_id)
         if run.status != "PENDING":
             return PlanResult(
-                run_id, cast(RunStatus, run.status), await count_checks(session, run_id)
+                run_id, run.status, await count_checks(session, run_id)
             )
 
         inputs = planning.check_inputs_query(run).add_columns(
@@ -72,25 +60,8 @@ async def plan_run(session: AsyncSession, run_id: UUID) -> PlanResult:
             .on_conflict_do_nothing(constraint="uq_check_job_logical")
         )
         await session.execute(statement)
-        await session.execute(
-            insert(RequestedJob)
-            .from_select(
-                ["check_id", "attempt_no"],
-                select(CheckJob.id, CheckJob.attempt_no).where(
-                    CheckJob.run_id == run_id, CheckJob.status == "PENDING"
-                ),
-            )
-            .on_conflict_do_nothing(index_elements=["check_id", "attempt_no"])
-        )
+        await enqueue_pending_checks(session, run.id)
         count = await count_checks(session, run_id)
 
-        now = datetime.now(UTC)
-        run.started_at = now
-        if count:
-            run.status = "RUNNING"
-            result = PlanResult(run_id, "RUNNING", count)
-        else:
-            run.status = "COMPLETED"
-            run.finished_at = now
-            result = PlanResult(run_id, "COMPLETED", 0)
-        return result
+        status = await planning.mark_planned(session, run.id, count)
+        return PlanResult(run.id, status, count)

@@ -1,15 +1,15 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
+from typing import cast
 from uuid import UUID
 
-from sqlalchemy import Select, select, tuple_
+from sqlalchemy import Select, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
 
-from apps.tracker_contract import CatalogCode
+from apps.tracker_contract import RunStatus
 
 from ...grids.models import GeoPoint
-from ..models import ProjectKeyword, TrackingProject
+from ..models import ProjectKeyword
 from .models import RunLocation, TrackingRun
 
 
@@ -18,11 +18,10 @@ class RunNotFound(Exception):
 
 
 @dataclass(frozen=True)
-class RunCheckInputs:
-    tenant_id: int
-    catalog_code: CatalogCode
-    keyword: str
-    external_place_id: str
+class RunForPlanning:
+    id: UUID
+    config_id: UUID
+    status: RunStatus
 
 
 async def pending_run_page(
@@ -42,40 +41,32 @@ async def pending_run_page(
     return [(accepted_at, run_id) for accepted_at, run_id in rows]
 
 
-def read_run_check_inputs(
-    session: Session, run_id: UUID, location_id: int, keyword_id: UUID
-) -> RunCheckInputs:
-    result = session.execute(
-        select(
-            TrackingProject.tenant_id,
-            TrackingProject.catalog_code,
-            ProjectKeyword.text,
-            RunLocation.external_place_id,
-        )
-        .select_from(TrackingRun)
-        .join(TrackingProject, TrackingProject.id == TrackingRun.project_id)
-        .join(RunLocation, RunLocation.run_id == TrackingRun.id)
-        .join(ProjectKeyword, ProjectKeyword.config_id == TrackingRun.config_id)
-        .where(
-            TrackingRun.id == run_id,
-            RunLocation.location_id == location_id,
-            ProjectKeyword.id == keyword_id,
-        )
-    )
-    tenant_id, catalog, keyword, external_place_id = result.one()
-    if external_place_id is None:
-        raise RuntimeError("A planned check requires a pinned listing")
-    return RunCheckInputs(tenant_id, CatalogCode(catalog), keyword, external_place_id)
-
-
-async def lock_run(session: AsyncSession, run_id: UUID) -> TrackingRun:
-    run = await session.get(TrackingRun, run_id, with_for_update=True)
-    if run is None:
+async def lock_run(session: AsyncSession, run_id: UUID) -> RunForPlanning:
+    row = (await session.execute(
+        select(TrackingRun.id, TrackingRun.config_id, TrackingRun.status)
+        .where(TrackingRun.id == run_id)
+        .with_for_update()
+    )).one_or_none()
+    if row is None:
         raise RunNotFound
-    return run
+    return RunForPlanning(row.id, row.config_id, cast(RunStatus, row.status))
 
 
-def check_inputs_query(run: TrackingRun) -> Select[int, UUID, UUID, int, int]:
+async def mark_planned(session: AsyncSession, run_id: UUID, check_count: int) -> RunStatus:
+    now = datetime.now(UTC)
+    status: RunStatus = "RUNNING" if check_count else "COMPLETED"
+    statement = (
+        update(TrackingRun)
+        .where(TrackingRun.id == run_id)
+        .values(status=status, started_at=now)
+    )
+    if not check_count:
+        statement = statement.values(finished_at=now)
+    await session.execute(statement)
+    return status
+
+
+def check_inputs_query(run: RunForPlanning) -> Select[int, UUID, UUID, int, int]:
     return (
         select(
             RunLocation.location_id,

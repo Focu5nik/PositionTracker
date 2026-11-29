@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .provider import SearchResult
+from ..providers.contract import SearchResult
 
 
 class PositionOutcome(StrEnum):

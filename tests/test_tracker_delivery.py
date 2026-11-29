@@ -1,12 +1,7 @@
 import asyncio
 import os
 import socket
-import subprocess
-import sys
-import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-from pathlib import Path
 from threading import Event
 from uuid import UUID, uuid4
 
@@ -18,21 +13,19 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
+from apps.tracker.src.tracker.check_delivery.dispatcher import dispatch_one
 from apps.tracker.src.tracker.core.db import database_url
-from apps.tracker.src.tracker.jobs import planner
-from apps.tracker.src.tracker.jobs.dispatcher import dispatch_one
-from apps.tracker.src.tracker.jobs.execution import (
-    execute_delivery,
-    prepare_check,
-    save_observation,
-)
-from apps.tracker.src.tracker.jobs.provider import FakeProvider, TemporaryProviderError
+from apps.tracker.src.tracker.jobs.execution import execute_check
+from apps.tracker.src.tracker.jobs.planning import poller
+from apps.tracker.src.tracker.providers.contract import TemporaryProviderError
+from apps.tracker.src.tracker.providers.fake import FakeProvider
 from apps.tracker_contract import PROJECTS_READ_SCOPE, RUNS_WRITE_SCOPE
 
 from .test_tracker_execution import RecordingProvider, get_check, persisted_check
 from .test_tracker_projects import authorization, post_project
 from .test_tracker_provider import FIXTURE, OBSERVED_AT
 from .test_tracker_runs import command, get_run, plan, query, run_async, submit
+from .tracker_process import process, wait_until
 
 
 def accept_run(client, project_headers, project_payload, private_key_pem):
@@ -71,7 +64,7 @@ def planned(schema, accepted):
     return check_id
 
 
-def test_automatic_planner_skips_failed_run_then_retries_alongside_cli(
+def test_automatic_planner_skips_failed_run_then_retries_alongside_another_poller(
     schema,
     database_client,
     accepted,
@@ -79,7 +72,7 @@ def test_automatic_planner_skips_failed_run_then_retries_alongside_cli(
 ):
     headers, payload, first = accepted
     second = submit(database_client, headers, payload, "second").json()["runs"][0]
-    plan_one = planner.plan_run
+    plan_one = poller.plan_run
 
     async def fail_one(session, run_id):
         if run_id == UUID(first["run_id"]):
@@ -91,12 +84,12 @@ def test_automatic_planner_skips_failed_run_then_retries_alongside_cli(
         sessions = async_sessionmaker(engine)
         try:
             with monkeypatch.context() as patch:
-                patch.setattr(planner, "plan_run", fail_one)
-                cursor = await planner.plan_pending_page(sessions, limit=1)
+                patch.setattr(poller, "plan_run", fail_one)
+                cursor = await poller.plan_pending_page(sessions, limit=1)
                 assert cursor[1] == UUID(first["run_id"])
-                await planner.plan_pending_page(sessions, cursor, limit=1)
+                await poller.plan_pending_page(sessions, cursor, limit=1)
             await asyncio.gather(
-                planner.plan_pending_page(sessions), plan(first["run_id"])
+                poller.plan_pending_page(sessions), poller.plan_pending_page(sessions)
             )
         finally:
             await engine.dispose()
@@ -179,7 +172,7 @@ def test_dispatch_skips_superseded_and_completed_commands(schema, planned):
         query(schema, "UPDATE check_jobs SET attempt_no = 2 WHERE id = :id", {"id": planned})
         assert not dispatch_one(session, lambda *_: pytest.fail("stale command"))
         query(schema, "UPDATE check_jobs SET attempt_no = 1 WHERE id = :id", {"id": planned})
-        execute_delivery(session, planned, 1, FakeProvider())
+        execute_check(session, planned, 1, FakeProvider(), top_n=FIXTURE["top_n"])
         assert not dispatch_one(session, lambda *_: pytest.fail("completed check"))
     assert publication_time(schema, planned) is None
 
@@ -196,7 +189,7 @@ def test_early_and_concurrent_delivery_preserve_one_observation(schema, planned)
                 started.set()
                 assert finish.wait(8)
 
-            execute_delivery(
+            execute_check(
                 session,
                 planned,
                 1,
@@ -204,6 +197,7 @@ def test_early_and_concurrent_delivery_preserve_one_observation(schema, planned)
                     FakeProvider(),
                     before_search=block_search,
                 ),
+                top_n=FIXTURE["top_n"],
             )
 
     with Session(engine) as session, ThreadPoolExecutor(max_workers=1) as pool:
@@ -215,7 +209,10 @@ def test_early_and_concurrent_delivery_preserve_one_observation(schema, planned)
                 assert publication_time(schema, planned) is None
                 assert persisted_check(schema, planned).status == "PENDING"
                 with Session(engine) as delivery_session:
-                    execute_delivery(delivery_session, check_id, attempt_no, duplicate)
+                    execute_check(
+                        delivery_session, check_id, attempt_no, duplicate,
+                        top_n=FIXTURE["top_n"],
+                    )
                 assert len(duplicate.requests) == 1
             finally:
                 finish.set()
@@ -224,7 +221,7 @@ def test_early_and_concurrent_delivery_preserve_one_observation(schema, planned)
         assert dispatch_one(session, publish)
         assert publication_time(schema, planned) is not None
         replay = RecordingProvider(FakeProvider())
-        execute_delivery(session, planned, 1, replay)
+        execute_check(session, planned, 1, replay, top_n=FIXTURE["top_n"])
         assert not replay.requests
     row = persisted_check(schema, planned)
     assert (row.status, row.rank, row.observed_at) == ("SUCCEEDED", 2, OBSERVED_AT)
@@ -235,10 +232,10 @@ def test_delivery_failure_keeps_job_pending_for_manual_redelivery(schema, planne
         assert dispatch_one(session, lambda *_: None)
         failing = FakeProvider(temporary_failure_case=FIXTURE["cases"][0]["id"])
         with pytest.raises(TemporaryProviderError):
-            execute_delivery(session, planned, 1, failing)
+            execute_check(session, planned, 1, failing, top_n=FIXTURE["top_n"])
         assert persisted_check(schema, planned).status == "PENDING"
         assert persisted_check(schema, planned).check_id is None
-        execute_delivery(session, planned, 1, FakeProvider())
+        execute_check(session, planned, 1, FakeProvider(), top_n=FIXTURE["top_n"])
     assert persisted_check(schema, planned).status == "SUCCEEDED"
 
 
@@ -259,22 +256,27 @@ def test_failed_delivery_commit_has_no_observation_and_can_be_replayed(schema, p
     with Session(schema[1]) as session:
         assert dispatch_one(session, lambda *_: None)
         with pytest.raises(SQLAlchemyError, match="simulated delivery commit failure"):
-            execute_delivery(session, planned, 1, FakeProvider())
+            execute_check(session, planned, 1, FakeProvider(), top_n=FIXTURE["top_n"])
         assert persisted_check(schema, planned).status == "PENDING"
         assert persisted_check(schema, planned).check_id is None
         query(schema, "DROP TRIGGER fail_delivery_commit ON position_observations")
-        execute_delivery(session, planned, 1, FakeProvider())
+        execute_check(session, planned, 1, FakeProvider(), top_n=FIXTURE["top_n"])
     assert persisted_check(schema, planned).status == "SUCCEEDED"
 
 
 def test_stale_attempt_cannot_call_provider_or_commit_observation(schema, planned):
-    provider = RecordingProvider(FakeProvider())
+    def supersede_attempt():
+        query(
+            schema, "UPDATE check_jobs SET attempt_no = 2 WHERE id = :id",
+            {"id": planned},
+        )
+
     with Session(schema[1]) as session:
-        prepared = prepare_check(session, planned, attempt_no=1)
-        query(schema, "UPDATE check_jobs SET attempt_no = 2 WHERE id = :id", {"id": planned})
-        execute_delivery(session, planned, 1, provider)
-        assert not provider.requests
-        assert save_observation(session, planned, prepared, FakeProvider().search(prepared.request)) is None
+        provider = RecordingProvider(FakeProvider(), before_search=supersede_attempt)
+        assert execute_check(session, planned, 1, provider, top_n=FIXTURE["top_n"]) is None
+        assert len(provider.requests) == 1
+        assert execute_check(session, planned, 1, provider, top_n=FIXTURE["top_n"]) is None
+        assert len(provider.requests) == 1
     assert persisted_check(schema, planned).status == "PENDING"
     assert persisted_check(schema, planned).check_id is None
 
@@ -285,7 +287,10 @@ def test_delivery_migration_preserves_observations_and_rebuilds_unfinished_comma
     _, engine, config = schema
     with Session(engine) as session:
         assert dispatch_one(session, lambda *_: None)
-        execute_delivery(session, planned, 1, FakeProvider(clock=lambda: OBSERVED_AT))
+        execute_check(
+            session, planned, 1, FakeProvider(clock=lambda: OBSERVED_AT),
+            top_n=FIXTURE["top_n"],
+        )
 
     before = persisted_check(schema, planned)
     jobs = query(schema, "SELECT id, run_id FROM check_jobs ORDER BY id")
@@ -325,40 +330,6 @@ def test_delivery_migration_preserves_observations_and_rebuilds_unfinished_comma
     migrations.upgrade(config, "head")
 
 
-@contextmanager
-def process(module, log_path, *args):
-    env = os.environ | {"PYTHONPATH": str(Path("apps/tracker/src").resolve())}
-    with log_path.open("w", encoding="utf-8") as log_file:
-        child = subprocess.Popen(
-            [sys.executable, "-m", module, *args],
-            env=env,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-        )
-        try:
-            yield child
-        finally:
-            if child.poll() is None:
-                child.terminate()
-                try:
-                    child.wait(timeout=8)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait(timeout=4)
-
-
-def wait_until(predicate, *children, timeout=30):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        assert all(child.poll() is None for child in children), (
-            "A background process exited"
-        )
-        if predicate():
-            return
-        time.sleep(0.1)
-    pytest.fail("Background work did not reach the expected state")
-
-
 @pytest.mark.skipif(
     os.getenv("RUN_TRACKER_ASYNC_TESTS") != "1",
     reason="requires RabbitMQ and Linux prefork",
@@ -377,7 +348,7 @@ def test_post_to_real_celery_worker_without_manual_planning(
 
     queue = f"tracking.test.{uuid4().hex}"
     monkeypatch.setenv("TRACKER_CHECK_QUEUE", queue)
-    from apps.tracker.src.tracker.jobs.celery_app import (
+    from apps.tracker.src.tracker.check_delivery.celery_app import (
         TASK_NAME,
         CheckPublisher,
         PublishReturned,
@@ -406,7 +377,7 @@ def test_post_to_real_celery_worker_without_manual_planning(
 
             run_id = receipt["run_id"]
             with process(
-                "tracker.jobs.planner", tmp_path / "planner.log"
+                "tracker.jobs.planning.poller", tmp_path / "planner.log"
             ) as planner_proc:
                 wait_until(
                     lambda: get_run(client, headers, receipt)["check_count"] == 50,
@@ -434,7 +405,7 @@ def test_post_to_real_celery_worker_without_manual_planning(
             assert publication_time(schema, first.check_id) is None
 
             with process(
-                "tracker.jobs.dispatcher", tmp_path / "dispatcher.log"
+                "tracker.check_delivery.dispatcher", tmp_path / "dispatcher.log"
             ) as dispatcher:
                 wait_until(
                     lambda: (
@@ -461,7 +432,7 @@ def test_post_to_real_celery_worker_without_manual_planning(
                     "celery",
                     worker_log,
                     "-A",
-                    "tracker.jobs.celery_app",
+                    "tracker.check_delivery.celery_app",
                     "worker",
                     "--loglevel=INFO",
                     "--hostname",
