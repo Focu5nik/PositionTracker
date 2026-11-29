@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import insert, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from ..domain.grid import GEOMETRY_VERSION
 from .geometry import build_grid
@@ -23,10 +24,10 @@ class GridKey:
     geometry_version: int
 
 
-async def read_point_coordinates(
-    session: AsyncSession, grid_id: UUID, row_no: int, col_no: int
+def read_point_coordinates(
+    session: Session, grid_id: UUID, row_no: int, col_no: int
 ) -> tuple[float, float]:
-    result = await session.execute(
+    result = session.execute(
         select(GeoPoint.latitude, GeoPoint.longitude).filter_by(
             grid_id=grid_id, row_no=row_no, col_no=col_no
         )

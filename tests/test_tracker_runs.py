@@ -194,6 +194,9 @@ def test_missing_cards_and_independent_reporting(
         ("RUNNING", 100),
     ]
     result = get_run(database_client, headers, directory)
+    assert (result["status"], result["check_count"], result["succeeded_check_count"]) == (
+        "COMPLETED", 0, 0
+    )
     assert result["finished_at"] is not None
     assert result["skipped_location_ids"] == [101, 102, 103]
     assert result["config"]["locations"][0] == {
@@ -429,13 +432,9 @@ def test_invalid_job_references(database_client, projects, headers, schema):
     first, second = runs[:2]
     first_id = first["run_id"]
     run_async(plan(first_id))
-    sample = dict(
-        query(
-            schema,
-            "SELECT * FROM check_jobs WHERE run_id=:id LIMIT 1",
-            {"id": first_id},
-        )[0]
-    )
+    sample = query(
+        schema, "SELECT id, location_id FROM check_jobs WHERE run_id = :id LIMIT 1", {"id": first_id}
+    )[0]
     wrong_keyword = get_run(database_client, headers, second)["config"]["keywords"][0][
         "keyword_id"
     ]
@@ -444,20 +443,16 @@ def test_invalid_job_references(database_client, projects, headers, schema):
         for row in get_run(database_client, headers, first)["config"]["locations"]
         if row["location_id"] != sample["location_id"]
     )
-    for change, constraint in [
-        ({"keyword_id": wrong_keyword}, "fk_job_keyword_config"),
-        ({"grid_id": wrong_grid}, "fk_job_run_location_grid"),
-        ({"row_no": 999}, "fk_job_geo_point"),
+    for column, value, constraint in [
+        ("keyword_id", wrong_keyword, "fk_job_keyword_config"),
+        ("grid_id", wrong_grid, "fk_job_run_location_grid"),
+        ("row_no", 999, "fk_job_geo_point"),
     ]:
-        # Remove the reference row in the test transaction before replacing it.
         with schema[1].begin() as conn:
             with pytest.raises(IntegrityError, match=constraint), conn.begin_nested():
-                conn.execute(text("DELETE FROM check_jobs WHERE id=:id"), sample)
                 conn.execute(
-                    text("""INSERT INTO check_jobs VALUES (
-                    :id,:run_id,:location_id,:config_id,:keyword_id,:grid_id,:row_no,:col_no,:status
-                )"""),
-                    sample | change,
+                    text(f"UPDATE check_jobs SET {column} = :value WHERE id = :id"),
+                    {"id": sample.id, "value": value},
                 )
 
 

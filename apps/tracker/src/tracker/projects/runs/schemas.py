@@ -46,4 +46,5 @@ class RunRead(RunReceipt):
     started_at: datetime | None
     finished_at: datetime | None
     check_count: int
+    succeeded_check_count: int
     skipped_location_ids: list[int]

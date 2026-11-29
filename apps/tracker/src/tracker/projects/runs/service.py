@@ -14,7 +14,7 @@ from apps.tracker_contract import (
 )
 
 from ...grids.service import GridKey, ensure_grid
-from ...jobs.service import count_checks
+from ...jobs.service import check_progress
 from .. import repository as projects
 from ..models import ProjectConfigVersion
 from ..schemas import Grid
@@ -128,6 +128,9 @@ async def read_run(
             return None
         run, company_id, catalog_code = found
         config = run.config
+        total, succeeded = (
+            (0, 0) if run.status == "PENDING" else await check_progress(session, run.id)
+        )
         return RunRead(
             **receipt(run, catalog_code, config.version_no).model_dump(),
             project_id=run.project_id,
@@ -150,9 +153,8 @@ async def read_run(
             accepted_at=run.accepted_at,
             started_at=run.started_at,
             finished_at=run.finished_at,
-            check_count=0
-            if run.status == "PENDING"
-            else await count_checks(session, run.id),
+            check_count=total,
+            succeeded_check_count=succeeded,
             skipped_location_ids=[
                 location.location_id
                 for location in run.locations

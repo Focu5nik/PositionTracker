@@ -261,7 +261,7 @@ def test_observation_migration_round_trip_on_populated_v07(schema, maps_check):
     with pytest.raises(DBAPIError, match="v0.8 downgrade requires no observations"):
         migrations.downgrade(config, "0004")
     [revision] = query(schema, "SELECT version_num FROM alembic_version")
-    assert revision.version_num == "0006"
+    assert revision.version_num == "0008"
     assert persisted_check(schema, check_id).status == "SUCCEEDED"
 
 

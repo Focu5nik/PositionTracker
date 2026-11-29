@@ -1,17 +1,12 @@
-import asyncio
 import os
-import socket
 import subprocess
 import sys
-import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
 
 import httpx2
 import jwt
 import pytest
-import uvicorn
 from django.core.management import call_command
 from django.db import connection
 from django.test import Client
@@ -24,7 +19,6 @@ from apps.monolith.catalog.models import (
     Membership,
     Tenant,
 )
-from apps.tracker.src.tracker.main import create_app
 from apps.tracker_contract import (
     INTERNAL_RUNS_PATH,
     PROJECTS_READ_SCOPE,
@@ -184,36 +178,6 @@ def test_only_session_owner_can_send_valid_selection(
     reader, csrf = signed_in(viewer)
     assert post(reader, company, csrf, payload).status_code == 404
     assert post(Client(), company, csrf, payload).status_code == 403
-
-
-@pytest.fixture
-def tracker_over_http(schema, public_key_pem):
-    app = create_app(public_key_pem=public_key_pem, enable_dev_whoami=False)
-    server = uvicorn.Server(
-        uvicorn.Config(app, loop="none", access_log=False, log_level="warning")
-    )
-    with (
-        socket.create_server(("127.0.0.1", 0)) as listener,
-        ThreadPoolExecutor(max_workers=1) as executor,
-    ):
-        started = executor.submit(
-            asyncio.run,
-            server.serve(sockets=[listener]),
-            loop_factory=asyncio.SelectorEventLoop,
-        )
-        try:
-            deadline = time.monotonic() + 8
-            while (
-                not server.started
-                and not started.done()
-                and time.monotonic() < deadline
-            ):
-                time.sleep(0.02)
-            assert server.started
-            yield f"http://127.0.0.1:{listener.getsockname()[1]}"
-        finally:
-            server.should_exit = True
-            started.result(timeout=8)
 
 
 @pytest.mark.django_db(transaction=True)

@@ -9,8 +9,10 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     String,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -32,6 +34,10 @@ class TrackingRun(Base):
         CheckConstraint(
             "status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED')",
             name="ck_run_status",
+        ),
+        Index(
+            "ix_run_pending_planning", "accepted_at", "id",
+            postgresql_where=text("status = 'PENDING'"),
         ),
     )
 

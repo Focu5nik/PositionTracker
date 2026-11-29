@@ -7,8 +7,10 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     String,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -50,7 +52,11 @@ class CheckJob(Base):
             ["geo_points.grid_id", "geo_points.row_no", "geo_points.col_no"],
             name="fk_job_geo_point",
         ),
-        CheckConstraint("status IN ('PENDING', 'SUCCEEDED')", name="ck_job_status"),
+        CheckConstraint(
+            "status IN ('PENDING', 'SUCCEEDED')",
+            name="ck_job_status",
+        ),
+        CheckConstraint("attempt_no > 0", name="ck_job_attempt_no"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -62,6 +68,28 @@ class CheckJob(Base):
     row_no: Mapped[int]
     col_no: Mapped[int]
     status: Mapped[str] = mapped_column(String(16))
+    attempt_no: Mapped[int] = mapped_column(server_default="1")
+
+
+class RequestedJob(Base):
+    __tablename__ = "requested_jobs"
+    __table_args__ = (
+        CheckConstraint("attempt_no > 0", name="ck_requested_job_attempt_no"),
+        Index(
+            "ix_requested_job_unpublished",
+            "available_at",
+            "check_id",
+            "attempt_no",
+            postgresql_where=text("published_at IS NULL"),
+        ),
+    )
+
+    check_id: Mapped[UUID] = mapped_column(ForeignKey("check_jobs.id"), primary_key=True)
+    attempt_no: Mapped[int] = mapped_column(primary_key=True)
+    available_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class PositionObservation(Base):

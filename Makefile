@@ -26,3 +26,4 @@ smoke:
 	$(DOCKER) compose exec -T -e RUN_COMPOSE_TESTS=1 -e DJANGO_SETTINGS_MODULE=apps.monolith.config.settings monolith python -m pytest tests/test_compose.py
 	$(DOCKER) compose exec -T -e RUN_COMPOSE_TESTS=1 tracker python -m pytest tests/test_compose.py
 	$(DOCKER) compose exec -T -e RUN_TRACKER_DB_TESTS=1 tracker python -m pytest tests/test_tracker_projects.py tests/test_tracker_runs.py tests/test_catalog_migrations.py tests/test_run_integration.py tests/test_tracker_execution.py
+	$(DOCKER) compose exec -T -e RUN_TRACKER_DB_TESTS=1 -e RUN_TRACKER_ASYNC_TESTS=1 dispatcher python -m pytest tests/test_tracker_delivery.py

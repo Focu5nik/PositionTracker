@@ -1,5 +1,11 @@
 # История изменений
 
+## v0.9 — RabbitMQ и Celery
+
+- Planner автоматически подбирает принятые Run и одной транзакцией создаёт проверки и команды `requested_jobs`. Dispatcher публикует `(check_id, attempt_no)` в RabbitMQ, Celery выполняет проверку через FakeProvider.
+- Миграция `0008` переносит доставку в outbox и заново ставит незавершённые проверки. При повторной доставке worker сохраняет одно наблюдение и атомарно фиксирует `SUCCEEDED`.
+- GET Run возвращает `succeeded_check_count` вместе с `check_count`. Compose поднимает фоновые процессы после применения миграций Tracker.
+
 ## v0.8 — FakeProvider и Ranking Engine
 
 - Tracker выполняет отдельный `CheckJob` через внутренний сервис. FakeProvider возвращает упорядоченную выдачу из fixture, Ranking Engine вычисляет позицию по точному ID карточки.

@@ -1,8 +1,10 @@
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from apps.tracker_contract import CatalogCode
 
@@ -23,10 +25,27 @@ class RunCheckInputs:
     external_place_id: str
 
 
-async def read_run_check_inputs(
-    session: AsyncSession, run_id: UUID, location_id: int, keyword_id: UUID
+async def pending_run_page(
+    session: AsyncSession, after: tuple[datetime, UUID] | None, limit: int
+) -> list[tuple[datetime, UUID]]:
+    statement = (
+        select(TrackingRun.accepted_at, TrackingRun.id)
+        .where(TrackingRun.status == "PENDING")
+        .order_by(TrackingRun.accepted_at, TrackingRun.id)
+        .limit(limit)
+    )
+    if after is not None:
+        statement = statement.where(
+            tuple_(TrackingRun.accepted_at, TrackingRun.id) > after
+        )
+    rows = await session.execute(statement)
+    return [(accepted_at, run_id) for accepted_at, run_id in rows]
+
+
+def read_run_check_inputs(
+    session: Session, run_id: UUID, location_id: int, keyword_id: UUID
 ) -> RunCheckInputs:
-    result = await session.execute(
+    result = session.execute(
         select(
             TrackingProject.tenant_id,
             TrackingProject.catalog_code,

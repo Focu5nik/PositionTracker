@@ -4,6 +4,7 @@ version = "0.1.0"
 requires-python = "==3.14.*"
 dependencies = [
     "alembic==1.20.1",
+    "celery==5.7.0",
     "django==5.2.19",
     "djangorestframework==3.18.3",
     "fastapi==0.163.1",
@@ -45,6 +46,10 @@ explicit_package_bases = true
 
 [[tool.mypy.overrides]]
 module = ["geographiclib.geodesic"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["celery", "celery.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

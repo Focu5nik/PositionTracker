@@ -1,8 +1,12 @@
 import asyncio
 import os
+import socket
+import time
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
+import uvicorn
 from alembic import command
 from alembic.config import Config
 from cryptography.hazmat.primitives.asymmetric.rsa import generate_private_key
@@ -81,6 +85,34 @@ def database_client(schema, public_key_pem):
         backend_options={"loop_factory": asyncio.SelectorEventLoop},
     ) as client:
         yield client
+
+
+@pytest.fixture
+def tracker_over_http(schema, public_key_pem):
+    from apps.tracker.src.tracker.main import create_app
+
+    app = create_app(public_key_pem=public_key_pem, enable_dev_whoami=False)
+    server = uvicorn.Server(
+        uvicorn.Config(app, loop="none", access_log=False, log_level="warning")
+    )
+    with (
+        socket.create_server(("127.0.0.1", 0)) as listener,
+        ThreadPoolExecutor(max_workers=1) as executor,
+    ):
+        started = executor.submit(
+            asyncio.run,
+            server.serve(sockets=[listener]),
+            loop_factory=asyncio.SelectorEventLoop,
+        )
+        try:
+            deadline = time.monotonic() + 8
+            while not server.started and not started.done() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert server.started
+            yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+        finally:
+            server.should_exit = True
+            started.result(timeout=8)
 
 
 @pytest.fixture

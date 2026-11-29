@@ -1,6 +1,20 @@
-x-app: &app
+x-image: &image
   image: ${COMPOSE_PROJECT_NAME:-positiontracker}-app:v0.1
   build: .
+
+x-tracker-db: &tracker-db
+  TRACKER_DB_HOST: postgres
+  TRACKER_DB_NAME: ${TRACKER_DB_NAME:?Set TRACKER_DB_NAME}
+  TRACKER_DB_USER: ${TRACKER_DB_USER:?Set TRACKER_DB_USER}
+  TRACKER_DB_PASSWORD: ${TRACKER_DB_PASSWORD:?Set TRACKER_DB_PASSWORD}
+
+x-worker-env: &worker-env
+  <<: *tracker-db
+  RABBITMQ_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER}
+  RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}
+
+x-app: &app
+  <<: *image
   depends_on:
     postgres:
       condition: service_healthy
@@ -71,15 +85,45 @@ services:
     <<: *app
     command: [python, -m, uvicorn, apps.tracker.src.tracker.main:app, --host, 0.0.0.0, --port, "8000"]
     environment:
-      TRACKER_DB_HOST: postgres
-      TRACKER_DB_NAME: ${TRACKER_DB_NAME:?Set TRACKER_DB_NAME}
-      TRACKER_DB_USER: ${TRACKER_DB_USER:?Set TRACKER_DB_USER}
+      <<: *tracker-db
       TEST_OTHER_DB_NAME: ${MONOLITH_DB_NAME:?Set MONOLITH_DB_NAME}
-      TRACKER_DB_PASSWORD: ${TRACKER_DB_PASSWORD:?Set TRACKER_DB_PASSWORD}
       TRACKER_ENABLE_DEV_WHOAMI: ${TRACKER_ENABLE_DEV_WHOAMI:-0}
       TRACKER_PUBLIC_KEY: ${TRACKER_PUBLIC_KEY:-}
     ports:
       - "127.0.0.1:${TRACKER_PORT:-8001}:8000"
+
+  tracker-migrate:
+    <<: *image
+    command: [python, -m, alembic, upgrade, head]
+    environment: *tracker-db
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  planner:
+    <<: *image
+    command: [python, -m, tracker.jobs.planner]
+    environment: *tracker-db
+    depends_on:
+      tracker-migrate:
+        condition: service_completed_successfully
+
+  dispatcher:
+    <<: *image
+    command: [python, -m, tracker.jobs.dispatcher]
+    environment: *worker-env
+    depends_on: &worker-dependencies
+      tracker-migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+
+  worker:
+    <<: *image
+    command: [celery, -A, tracker.jobs.celery_app, worker, --loglevel=INFO]
+    environment: *worker-env
+    depends_on: *worker-dependencies
+    stop_grace_period: 20s
 
 volumes:
   postgres_data:

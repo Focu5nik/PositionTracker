@@ -10,7 +10,6 @@
 Copy-Item .env.example .env
 docker compose up --build --wait
 docker compose exec -T monolith python -m apps.monolith.manage migrate
-docker compose exec -T tracker python -m alembic upgrade head
 ```
 
 Копируй `.env.example` только при первом запуске. Значения в нём предназначены для локальной разработки. Базы и учётные данные RabbitMQ инициализируются при первом запуске с пустыми томами. Имеющиеся данные сохраняются при `docker compose down`.
@@ -21,6 +20,7 @@ docker compose exec -T tracker python -m alembic upgrade head
 | FastAPI | `tracker:8000` | `http://localhost:8001` |
 | PostgreSQL | `postgres:5432` | — |
 | RabbitMQ | `rabbitmq:5672` | `http://localhost:15672` для веб-интерфейса |
+| Planner, Dispatcher и Celery worker | `planner`, `dispatcher`, `worker` | — |
 
 Для входа в RabbitMQ используй `RABBITMQ_USER` и `RABBITMQ_PASSWORD` из `.env`. Имя базы и роль Django задаются через `MONOLITH_DB_NAME` и `MONOLITH_DB_USER`, FastAPI — через `TRACKER_DB_NAME` и `TRACKER_DB_USER`. Compose передаёт эти параметры приложениям и SQL инициализации PostgreSQL. `migrate` применяет встроенные Django-миграции и создаёт пять таблиц каталога в базе монолита. Откат через `python -m apps.monolith.manage migrate catalog zero` удаляет таблицы каталога и их данные. Для проверки отката используй отдельную тестовую БД.
 
@@ -87,9 +87,15 @@ with urlopen(request, timeout=5) as response:
 
 Ответ содержит `service`, `tenant_id`, `scopes` и имя подключённой базы `database`.
 
-## Переход на v0.8
+## Переход на v0.9
 
-Пересобери образ командой `docker compose up --build --wait` и примени `docker compose exec -T tracker python -m alembic upgrade head`. Ревизия `0005` добавляет наблюдения и статус `SUCCEEDED` для заданий поверх `0004` с существующими проектами, запусками и заданиями. Ревизия `0006` удаляет копию `run_id` из наблюдений, сохраняя связь с запуском через задание. Откат до `0005` восстанавливает столбец из заданий. Откат до `0004` доступен до появления наблюдений или заданий `SUCCEEDED`. [ADR-0014](docs/adr/0014-check-execution.md)
+При обновлении с ранней сборки v0.9 сначала останови `tracker`, `planner`, `dispatcher` и `worker` командой `docker compose stop tracker planner dispatcher worker`. Затем `docker compose up --build --wait` применит миграции и поднимет фоновые процессы. Ревизия `0008` создаёт `requested_jobs`, возвращает незавершённые захваты в `PENDING` и ставит команды для этих проверок. ID заданий, Run и наблюдения сохраняются. Новые процессы используют `tracking.fake.v2`. Если развёртывание переопределяет `TRACKER_CHECK_QUEUE`, выдели отдельное имя для команд новой формы.
+
+Для отката останови те же сервисы и выполни `docker compose run --rm --no-deps tracker-migrate python -m alembic downgrade 0007`. Затем запусти прежний образ с прежней очередью. Старый Dispatcher подберёт открытые `PENDING` из PostgreSQL. Новый запуск v0.9 применит `0008` повторно. [ADR-0015](docs/adr/0015-async-check-delivery.md)
+
+## Хранение наблюдений
+
+Ревизия `0005` добавляет наблюдения и статус `SUCCEEDED` для заданий поверх `0004` с существующими проектами, запусками и заданиями. Ревизия `0006` удаляет копию `run_id` из наблюдений, сохраняя связь с запуском через задание. Откат до `0005` восстанавливает столбец из заданий. Откат до `0004` доступен до появления наблюдений или заданий `SUCCEEDED`. [ADR-0014](docs/adr/0014-check-execution.md)
 
 Внутренний сервис `execute_check` может выполнить одно запланированное задание. Для проверки 10 эталонных выдач на PostgreSQL запусти `docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 tracker python -m pytest tests/test_tracker_execution.py`.
 
@@ -100,8 +106,6 @@ Django `catalog.0002_location_listings` переносит старые карт
 Tracker `0004` перестраивает пустую схему после `0003`. При наличии проектов или запусков сохраните старую БД и укажите новую БД Tracker для `alembic upgrade head`. `alembic downgrade 0003` применим к пустой схеме v0.7. Ревизии v0.6 сохранены в цепочке. См. [ADR-0013](docs/adr/0013-selected-catalog-runs.md).
 
 ## Проекты мониторинга в Tracker
-
-После сборки примени `docker compose exec -T tracker python -m alembic upgrade head`.
 
 Маршруты `POST` и `GET /api/v1/projects`, а также `GET` и `PATCH /api/v1/projects/{id}` принимают сервисный токен RS256. Для GET нужен scope `tracker:projects:read`, для POST и PATCH — `tracker:projects:write`.
 
@@ -209,11 +213,30 @@ Django передаёт исходный ключ в `POST /internal/v1/tracking
 
 Повтор с тем же ключом и составом каталогов возвращает исходные ID и текущие статусы. Другой состав с тем же ключом даёт `409`. Для нового замера используй новый ключ. Отсутствие проекта одного из выбранных каталогов даёт `404` для пакета.
 
+Planner подхватывает сохранённые `PENDING` Run после старта. Для диагностики можно вручную запланировать один Run по ID. Повтор команды возвращает число существующих заданий.
+
 ```powershell
 docker compose exec -T tracker python -m tracker.jobs.plan --run-id $($result.runs[0].run_id)
 ```
 
-Запусти Planner для каждого нужного ID. Он использует сохранённые точки и текущий результат планирования при повторе. `GET /api/v1/runs/{id}` со scope `tracker:projects:read` возвращает закреплённые фразы, карточки и сетки, `scheduled_at`, `accepted_at`, `started_at`, `finished_at`, `check_count` и `skipped_location_ids`. Для филиала без карточки поля `grid` и `external_place_id` равны `null`.
+`GET /api/v1/runs/{id}` со scope `tracker:projects:read` возвращает закреплённые фразы, карточки и сетки, `scheduled_at`, `accepted_at`, `started_at`, `finished_at`, `skipped_location_ids` и два счётчика. `check_count` показывает число запланированных заданий, `succeeded_check_count` — число сохранённых результатов. Когда у непустого Run счётчики сравнялись, результаты всех проверок записаны. Статус такого Run в v0.9 остаётся `RUNNING`. Для филиала без карточки поля `grid` и `external_place_id` равны `null`.
+
+Для диагностики вызови `docker compose logs --tail=100 planner dispatcher worker`. Пустой `published_at` у текущей команды открытой проверки означает, что Dispatcher ещё не записал подтверждение публикации. Если публикация подтверждена, а worker завершился до записи результата, проверка остаётся `PENDING`. В v0.9 её можно повторить вручную, отправив UUID и номер попытки `1`.
+
+```powershell
+$checkId = '<check_id>'
+@'
+import os
+from uuid import UUID
+
+from tracker.jobs.celery_app import CheckPublisher, app
+
+with app.connection_for_write() as connection:
+    CheckPublisher(connection)(UUID(os.environ["POSITION_CHECK_ID"]), 1)
+'@ | docker compose exec -T -e "POSITION_CHECK_ID=$checkId" dispatcher python -
+```
+
+Автоматическое восстановление после сбоя исполнения относится к v0.10.
 
 ## Демо-данные и админка
 
@@ -265,9 +288,15 @@ Invoke-RestMethod "$base/api/v1/auth/logout" -Method Post -WebSession $positionS
 | `make migrate` | `docker compose exec -T monolith python -m apps.monolith.manage migrate` и `docker compose exec -T tracker python -m alembic upgrade head` |
 | `make test` | `docker compose run --build --rm -T --no-deps -e TRACKER_ENABLE_DEV_WHOAMI=0 monolith python -m pytest` |
 | `make lint` | `docker compose run --build --rm -T --no-deps monolith ruff check apps tests` и `docker compose run --rm -T --no-deps monolith mypy` |
-| `make smoke` | `docker compose exec -T -e RUN_COMPOSE_TESTS=1 -e DJANGO_SETTINGS_MODULE=apps.monolith.config.settings monolith python -m pytest tests/test_compose.py`, `docker compose exec -T -e RUN_COMPOSE_TESTS=1 tracker python -m pytest tests/test_compose.py` и `docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 tracker python -m pytest tests/test_tracker_projects.py tests/test_tracker_runs.py tests/test_catalog_migrations.py tests/test_run_integration.py tests/test_tracker_execution.py` |
+| `make smoke` | Команды из цели `smoke` в [Makefile](Makefile), включая проверку доставки ниже |
 
-`make test` проверяет HTTP-контракты, изоляцию каталога на SQLite в памяти, токены Tracker и границы транзакции. После `make up` и `make migrate` команда `make smoke` проверяет изоляцию баз, ревизию Alembic, HTTP-ответ Tracker и интерфейс RabbitMQ. Тесты проектов и запусков используют временные схемы PostgreSQL для проверки версий, конкурентной записи, повторов и миграций. Сквозной тест запускает Django → Tracker по HTTP → Planner CLI на временной схеме Tracker PostgreSQL. Для проверки Django на PostgreSQL вне Compose передай `RUN_DJANGO_DB_TESTS=1` и `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, при необходимости `DB_PORT`. Тестовый пользователь Django должен иметь право создать отдельную тестовую БД. Для Tracker передай `RUN_TRACKER_DB_TESTS=1` и параметры `TRACKER_DB_*`. При включённом dev-флаге smoke также проверяет `whoami`.
+`make test` проверяет HTTP-контракты, изоляцию каталога на SQLite в памяти, токены Tracker и границы транзакции. После `make up` и `make migrate` команда `make smoke` проверяет изоляцию баз, ревизию Alembic и интеграцию сервисов. Сквозной тест v0.9 использует временную схему PostgreSQL, отдельную очередь RabbitMQ и процессы Planner, Dispatcher и Celery. Его можно запустить отдельно.
+
+```powershell
+docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 -e RUN_TRACKER_ASYNC_TESTS=1 dispatcher python -m pytest tests/test_tracker_delivery.py
+```
+
+Для проверки Django на PostgreSQL вне Compose передай `RUN_DJANGO_DB_TESTS=1` и `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, при необходимости `DB_PORT`. Тестовый пользователь Django должен иметь право создать отдельную тестовую БД. Для Tracker передай `RUN_TRACKER_DB_TESTS=1` и параметры `TRACKER_DB_*`. При включённом dev-флаге smoke также проверяет `whoami`.
 
 В WSL с Windows Docker CLI можно передать `DOCKER=docker.exe`, например `make DOCKER=docker.exe up`.
 

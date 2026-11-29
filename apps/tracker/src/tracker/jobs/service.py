@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from apps.tracker_contract import RunStatus
 
 from ..projects.runs import planning
-from .models import CheckJob
+from .models import CheckJob, RequestedJob
 
 
 @dataclass(frozen=True)
@@ -26,6 +26,17 @@ async def count_checks(session: AsyncSession, run_id: UUID) -> int:
             select(func.count()).select_from(CheckJob).where(CheckJob.run_id == run_id)
         )
     ) or 0
+
+
+async def check_progress(session: AsyncSession, run_id: UUID) -> tuple[int, int]:
+    result = await session.execute(
+        select(
+            func.count(CheckJob.id),
+            func.count(CheckJob.id).filter(CheckJob.status == "SUCCEEDED"),
+        ).where(CheckJob.run_id == run_id)
+    )
+    total, succeeded = result.one()
+    return total, succeeded
 
 
 async def plan_run(session: AsyncSession, run_id: UUID) -> PlanResult:
@@ -61,6 +72,16 @@ async def plan_run(session: AsyncSession, run_id: UUID) -> PlanResult:
             .on_conflict_do_nothing(constraint="uq_check_job_logical")
         )
         await session.execute(statement)
+        await session.execute(
+            insert(RequestedJob)
+            .from_select(
+                ["check_id", "attempt_no"],
+                select(CheckJob.id, CheckJob.attempt_no).where(
+                    CheckJob.run_id == run_id, CheckJob.status == "PENDING"
+                ),
+            )
+            .on_conflict_do_nothing(index_elements=["check_id", "attempt_no"])
+        )
         count = await count_checks(session, run_id)
 
         now = datetime.now(UTC)

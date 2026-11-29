@@ -27,8 +27,10 @@ jobs:
           export TRACKER_PRIVATE_KEY TRACKER_PUBLIC_KEY TRACKER_ENABLE_DEV_WHOAMI=1
           make up
           make migrate
+          docker compose stop planner dispatcher worker
           docker compose exec -T tracker python -m alembic downgrade base
           docker compose exec -T tracker python -m alembic upgrade head
+          docker compose start planner dispatcher worker
           make smoke
       - name: Stop Compose
         if: always()
