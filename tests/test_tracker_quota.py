@@ -1,6 +1,5 @@
 import os
 import socket
-import time
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
@@ -41,6 +40,10 @@ def test_unavailable_redis_returns_backoff():
 def test_real_redis_shares_quota_between_replicas_and_catalogs():
     namespace = f"test:v010:{uuid4().hex}"
     url = os.getenv("TRACKER_REDIS_URL", "redis://redis:6379/0")
+    prefix = f"{namespace}:{{{CatalogCode.FAKE_MAPS}}}"
+    bulk_starts = f"{prefix}:bulk:starts"
+    small_starts = f"{prefix}:small:starts"
+    small_demand = f"{prefix}:small:demand"
     with Redis.from_url(url) as client, Redis.from_url(url) as replica_client:
         first, second = RedisQuota(client, namespace), RedisQuota(replica_client, namespace)
 
@@ -55,11 +58,13 @@ def test_real_redis_shares_quota_between_replicas_and_catalogs():
         assert first.wait_seconds(CatalogCode.FAKE_DIRECTORY, QueueClass.SMALL) == 0
         assert first.wait_seconds(CatalogCode.FAKE_MAPS, QueueClass.SMALL) > 0
 
-        time.sleep(1.01)
-        # The demand leases still overlap after the previous starts have rolled off.
+        client.delete(bulk_starts)
+        client.zadd(bulk_starts, {f"expired-{index}": 0 for index in range(5)})
+        client.set(small_demand, "1", px=60_000)
         assert [take(0) for _ in range(3)].count(0) == 2
+        assert client.zscore(bulk_starts, "expired-0") is None
         small = [first.wait_seconds(CatalogCode.FAKE_MAPS, QueueClass.SMALL) for _ in range(4)]
         assert small.count(0) == 3
 
-        time.sleep(1.51)
+        client.delete(bulk_starts, small_starts, small_demand)
         assert [take(1) for _ in range(6)].count(0) == 5

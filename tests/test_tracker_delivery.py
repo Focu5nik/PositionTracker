@@ -37,6 +37,7 @@ from .test_tracker_runs import command, get_run, plan, query, run_async, submit
 from .tracker_process import process, wait_until
 
 SMALL_ROUTE = DeliveryRoute(CatalogCode.FAKE_MAPS, QueueClass.SMALL)
+WORKER_START_TIMEOUT = 90
 
 
 @asynccontextmanager
@@ -599,9 +600,10 @@ def test_delivery_migration_preserves_observations_and_rebuilds_unfinished_comma
 def test_post_to_real_celery_worker_without_manual_planning(
     schema,
     tracker_over_http,
+    project_headers,
     project_payload,
+    private_key_pem,
     monkeypatch,
-    request,
     tmp_path,
 ):
     import aio_pika
@@ -639,14 +641,14 @@ def test_post_to_real_celery_worker_without_manual_planning(
         with httpx2.Client(
             base_url=tracker_over_http, timeout=5, trust_env=False
         ) as client:
-            headers, _, receipt = accept_run(
-                client,
-                request.getfixturevalue("project_headers"),
-                project_payload,
-                request.getfixturevalue("private_key_pem"),
-            )
+            _, _, receipt = accept_run(client, project_headers, project_payload, private_key_pem)
+
+            def report():
+                headers = authorization(private_key_pem, PROJECTS_READ_SCOPE)
+                return get_run(client, headers, receipt)
+
             assert receipt["status"] == "PENDING"
-            initial = get_run(client, headers, receipt)
+            initial = report()
             assert (initial["check_count"], initial["succeeded_check_count"]) == (0, 0)
 
             run_id = receipt["run_id"]
@@ -654,7 +656,7 @@ def test_post_to_real_celery_worker_without_manual_planning(
                 "tracker.jobs.planning.poller", tmp_path / "planner.log"
             ) as planner_proc:
                 wait_until(
-                    lambda: get_run(client, headers, receipt)["check_count"] == 50,
+                    lambda: report()["check_count"] == 50,
                     planner_proc,
                 )
 
@@ -673,7 +675,7 @@ def test_post_to_real_celery_worker_without_manual_planning(
                 wait_until(lambda: publications() == 27, dispatcher)
                 assert ready_count() == 30
                 assert query(schema, "SELECT count(*) AS n FROM requested_jobs WHERE published_at IS NULL")[0].n == 23
-                planned_report = get_run(client, headers, receipt)
+                planned_report = report()
                 assert (
                     planned_report["check_count"],
                     planned_report["succeeded_check_count"],
@@ -685,9 +687,6 @@ def test_post_to_real_celery_worker_without_manual_planning(
                     assert publication_time(schema, first.check_id) is not None
                     assert ready_count() == 30
                     assert publications() == 27
-                    headers = authorization(
-                        request.getfixturevalue("private_key_pem"), RUNS_WRITE_SCOPE, PROJECTS_READ_SCOPE
-                    )
 
                 with (
                     process(
@@ -697,10 +696,14 @@ def test_post_to_real_celery_worker_without_manual_planning(
                     process("tracker.projects.runs.finalization", tmp_path / "finalizer.log") as finalizer,
                 ):
                     wait_until(
-                        lambda: get_run(client, headers, receipt)["status"] == "COMPLETED",
+                        lambda: worker_ready(worker_log),
+                        dispatcher, worker, finalizer, timeout=WORKER_START_TIMEOUT,
+                    )
+                    wait_until(
+                        lambda: report()["status"] == "COMPLETED",
                         dispatcher, worker, finalizer, timeout=45,
                     )
-                    assert get_run(client, headers, receipt)["succeeded_check_count"] == 50
+                    assert report()["succeeded_check_count"] == 50
                     assert publications() == 50
                     assert (
                         query(
@@ -736,9 +739,7 @@ def test_post_to_real_celery_worker_without_manual_planning(
                             )
                     assert persisted_check(schema, example) == before
                     assert query(schema, "SELECT max(attempt_no) AS attempt FROM check_jobs")[0].attempt == 1
-                    assert (
-                        get_run(client, headers, receipt)["succeeded_check_count"] == 50
-                    )
+                    assert report()["succeeded_check_count"] == 50
                     assert (
                         query(
                             schema, "SELECT count(*) AS n FROM position_observations"
@@ -755,6 +756,10 @@ def delete_test_queues(broker):
             bound = queue(connection.default_channel)
             bound.queue_declare()
             bound.delete()
+
+
+def worker_ready(log_path):
+    return any(line.endswith(" ready.") for line in log_path.read_text(encoding="utf-8").splitlines())
 
 
 @pytest.mark.skipif(os.getenv("RUN_TRACKER_ASYNC_TESTS") != "1", reason="requires RabbitMQ and Linux prefork")
@@ -805,13 +810,17 @@ def test_real_worker_records_or_redelivers_failures(schema, planned, tmp_path, m
             assert dispatch_one(publish, route)
         with ExitStack() as stack:
             worker = stack.enter_context(
-                process("celery", worker_log, "-A", "tests.tracker_worker_faults", "worker", "-Q", queue)
+                process(
+                    "celery", worker_log, "-A", "tests.tracker_worker_faults", "worker",
+                    "--loglevel=INFO", "-Q", queue,
+                )
             )
             children = [worker]
             if mode == "temporary":
                 children.append(stack.enter_context(
                     process("tracker.check_delivery.dispatcher", tmp_path / "dispatcher.log")
                 ))
+            wait_until(lambda: worker_ready(worker_log), *children, timeout=WORKER_START_TIMEOUT)
             if mode == "always-lost":
                 wait_until(lambda: dead_count() == 1, worker, timeout=45)
                 assert persisted_check(schema, planned).status == "PENDING"
@@ -850,7 +859,6 @@ def test_small_run_finishes_while_same_catalog_bulk_keeps_running(
     catalog = CatalogCode.FAKE_MAPS
     small_queue = broker.queue_name(DeliveryRoute(catalog, QueueClass.SMALL))
     bulk_queue = broker.queue_name(DeliveryRoute(catalog, QueueClass.BULK))
-    headers = authorization(private_key_pem, RUNS_WRITE_SCOPE, PROJECTS_READ_SCOPE)
     post_project(database_client, project_headers, project_payload | {
         "keywords": [f"query {number}" for number in range(50)],
     })
@@ -862,10 +870,17 @@ def test_small_run_finishes_while_same_catalog_bulk_keeps_running(
     payload["locations"] = [
         location | {"location_id": number} for number in range(101, 109)
     ]
-    large = submit(database_client, headers, payload, "bulk").json()["runs"][0]
+    def start(data, key):
+        headers = authorization(private_key_pem, RUNS_WRITE_SCOPE)
+        response = submit(database_client, headers, data, key)
+        assert response.status_code == 202, response.text
+        return response.json()["runs"][0]
+
+    large = start(payload, "bulk")
     assert run_async(plan(large["run_id"]))[0].check_count == 10000
 
     def checks(receipt):
+        headers = authorization(private_key_pem, PROJECTS_READ_SCOPE)
         return get_run(database_client, headers, receipt)
 
     try:
@@ -875,15 +890,19 @@ def test_small_run_finishes_while_same_catalog_bulk_keeps_running(
                 for name, module, args in [
                     ("dispatcher", "tracker.check_delivery.dispatcher", []),
                     ("finalizer", "tracker.projects.runs.finalization", []),
-                    ("small", "celery", ["-A", "tracker.check_delivery.celery_app", "worker", "-Q", small_queue, "-n", "small@%h"]),
-                    ("bulk", "celery", ["-A", "tracker.check_delivery.celery_app", "worker", "-Q", bulk_queue, "-n", "bulk@%h"]),
+                    ("small", "celery", ["-A", "tracker.check_delivery.celery_app", "worker", "--loglevel=INFO", "-Q", small_queue, "-n", "small@%h"]),
+                    ("bulk", "celery", ["-A", "tracker.check_delivery.celery_app", "worker", "--loglevel=INFO", "-Q", bulk_queue, "-n", "bulk@%h"]),
                 ]
             ]
+            wait_until(
+                lambda: worker_ready(tmp_path / "small.log") and worker_ready(tmp_path / "bulk.log"),
+                *children, timeout=WORKER_START_TIMEOUT,
+            )
             wait_until(lambda: checks(large)["succeeded_check_count"] >= 5, *children, timeout=45)
             large_before = checks(large)["succeeded_check_count"]
-            small = submit(database_client, headers, payload | {
+            small = start(payload | {
                 "company_id": 43, "locations": [location],
-            }, "small").json()["runs"][0]
+            }, "small")
             assert run_async(plan(small["run_id"]))[0].check_count == 9
             wait_until(lambda: checks(small)["status"] == "COMPLETED", *children, timeout=45)
             large_after = checks(large)
