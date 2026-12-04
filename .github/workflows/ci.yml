@@ -25,12 +25,11 @@ jobs:
           TRACKER_PRIVATE_KEY="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048)"
           TRACKER_PUBLIC_KEY="$(openssl pkey -pubout <<< "$TRACKER_PRIVATE_KEY")"
           export TRACKER_PRIVATE_KEY TRACKER_PUBLIC_KEY TRACKER_ENABLE_DEV_WHOAMI=1
-          make up
+          docker compose up --wait monolith tracker
           make migrate
-          docker compose stop planner dispatcher worker
           docker compose exec -T tracker python -m alembic downgrade base
           docker compose exec -T tracker python -m alembic upgrade head
-          docker compose start planner dispatcher worker
+          docker compose up --wait
           make smoke
       - name: Stop Compose
         if: always()
