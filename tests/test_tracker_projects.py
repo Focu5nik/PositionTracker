@@ -190,7 +190,7 @@ def test_tracker_downgrade_refuses_new_projects(
     with engine.connect() as conn:
         assert (
             conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            == "0008"
+            == "0009"
         )
         assert (
             conn.execute(text("SELECT count(*) FROM tracking_projects")).scalar_one()

@@ -7,11 +7,14 @@ x-tracker-db: &tracker-db
   TRACKER_DB_NAME: ${TRACKER_DB_NAME:?Set TRACKER_DB_NAME}
   TRACKER_DB_USER: ${TRACKER_DB_USER:?Set TRACKER_DB_USER}
   TRACKER_DB_PASSWORD: ${TRACKER_DB_PASSWORD:?Set TRACKER_DB_PASSWORD}
+  TRACKER_PROVIDER_RATES: ${TRACKER_PROVIDER_RATES:-}
 
 x-worker-env: &worker-env
   <<: *tracker-db
   RABBITMQ_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER}
   RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}
+  TRACKER_REDIS_URL: ${TRACKER_REDIS_URL:-redis://redis:6379/0}
+  TRACKER_CHECK_QUEUE_PREFIX: ${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}
 
 x-app: &app
   <<: *image
@@ -66,6 +69,17 @@ services:
       timeout: 10s
       retries: 15
 
+  redis:
+    image: redis:7.4-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+    command: [redis-server, --appendonly, "yes", --appendfsync, always]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+
   monolith:
     <<: *app
     command: [python, -m, apps.monolith.manage, runserver, "0.0.0.0:8000", --noreload, --insecure]
@@ -108,23 +122,48 @@ services:
       tracker-migrate:
         condition: service_completed_successfully
 
+  finalizer:
+    <<: *image
+    command: [python, -m, tracker.projects.runs.finalization]
+    environment: *tracker-db
+    depends_on:
+      tracker-migrate:
+        condition: service_completed_successfully
+
   dispatcher:
     <<: *image
     command: [python, -m, tracker.check_delivery.dispatcher]
     environment: *worker-env
+    stop_grace_period: 25s
     depends_on: &worker-dependencies
       tracker-migrate:
         condition: service_completed_successfully
       rabbitmq:
         condition: service_healthy
 
-  worker:
+  worker-maps-small:
     <<: *image
-    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO]
+    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.fake_maps.small"]
     environment: *worker-env
     depends_on: *worker-dependencies
     stop_grace_period: 20s
+  worker-maps-bulk:
+    extends: worker-maps-small
+    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.fake_maps.bulk"]
+  worker-directory-small:
+    extends: worker-maps-small
+    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.fake_directory.small"]
+  worker-directory-bulk:
+    extends: worker-maps-small
+    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.fake_directory.bulk"]
+  worker-catalog3-small:
+    extends: worker-maps-small
+    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.fake_catalog_3.small"]
+  worker-catalog3-bulk:
+    extends: worker-maps-small
+    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.fake_catalog_3.bulk"]
 
 volumes:
   postgres_data:
   rabbitmq_data:
+  redis_data:

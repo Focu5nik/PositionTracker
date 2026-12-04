@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, contains_eager, joinedload, selectinload
 
@@ -9,6 +9,22 @@ from apps.tracker_contract import CatalogCode
 
 from ..models import ProjectConfigVersion, ProjectKeyword, TrackingProject
 from .models import RunLocation, TrackingRun
+from .policy import QueueClass
+
+
+def dispatchable_runs() -> Select[UUID, str, str | None]:
+    return (
+        select(TrackingRun.id, TrackingProject.catalog_code, TrackingRun.queue_class)
+        .join(TrackingProject, TrackingProject.id == TrackingRun.project_id)
+        .where(TrackingRun.status == "RUNNING", TrackingRun.deadline_at > func.clock_timestamp())
+    )
+
+
+def has_execution_time(session: Session, run_id: UUID) -> bool:
+    return bool(session.scalar(
+        select(TrackingRun.deadline_at > func.clock_timestamp())
+        .where(TrackingRun.id == run_id, TrackingRun.status == "RUNNING")
+    ))
 
 
 async def find_by_key(
@@ -58,6 +74,7 @@ class RunCheckInputs:
     catalog_code: CatalogCode
     keyword: str
     external_place_id: str
+    queue_class: QueueClass
 
 
 def read_run_check_inputs(
@@ -69,6 +86,7 @@ def read_run_check_inputs(
             TrackingProject.catalog_code,
             ProjectKeyword.text,
             RunLocation.external_place_id,
+            TrackingRun.queue_class,
         )
         .select_from(TrackingRun)
         .join(TrackingProject, TrackingProject.id == TrackingRun.project_id)
@@ -80,7 +98,9 @@ def read_run_check_inputs(
             ProjectKeyword.id == keyword_id,
         )
     )
-    tenant_id, catalog, keyword, external_place_id = result.one()
-    if external_place_id is None:
-        raise RuntimeError("A planned check requires a pinned listing")
-    return RunCheckInputs(tenant_id, CatalogCode(catalog), keyword, external_place_id)
+    tenant_id, catalog, keyword, external_place_id, queue_class = result.one()
+    if external_place_id is None or queue_class is None:
+        raise RuntimeError("A planned check requires a pinned listing and a run execution policy")
+    return RunCheckInputs(
+        tenant_id, CatalogCode(catalog), keyword, external_place_id, QueueClass(queue_class)
+    )

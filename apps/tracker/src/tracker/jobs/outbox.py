@@ -1,11 +1,29 @@
+from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
 
+from apps.tracker_contract import CatalogCode
+
+from ..projects.runs.policy import QueueClass
+from ..projects.runs.repository import dispatchable_runs
 from .models import CheckJob, RequestedJob
+
+
+@dataclass(frozen=True)
+class DeliveryRoute:
+    catalog: CatalogCode
+    queue_class: QueueClass
+
+
+@dataclass(frozen=True)
+class DeliveryCommand:
+    check_id: UUID
+    attempt_no: int
+    delivery_no: int
+    route: DeliveryRoute
 
 
 async def enqueue_pending_checks(session: AsyncSession, run_id: UUID) -> None:
@@ -21,30 +39,39 @@ async def enqueue_pending_checks(session: AsyncSession, run_id: UUID) -> None:
     )
 
 
-def next_command(session: Session) -> tuple[UUID, int] | None:
-    command = session.execute(
-        select(RequestedJob.check_id, RequestedJob.attempt_no)
+async def next_commands(
+    session: AsyncSession, route: DeliveryRoute, limit: int
+) -> list[DeliveryCommand]:
+    runs = dispatchable_runs().subquery()
+    statement = (
+        select(
+            RequestedJob.check_id, RequestedJob.attempt_no, RequestedJob.delivery_no,
+        )
         .join(CheckJob, RequestedJob.check_id == CheckJob.id)
+        .join(runs, runs.c.id == CheckJob.run_id)
         .where(
             RequestedJob.published_at.is_(None),
             RequestedJob.available_at <= func.now(),
             CheckJob.status == "PENDING",
             CheckJob.attempt_no == RequestedJob.attempt_no,
+            runs.c.catalog_code == route.catalog,
+            runs.c.queue_class == route.queue_class,
         )
         .order_by(RequestedJob.available_at, RequestedJob.check_id, RequestedJob.attempt_no)
-        .limit(1)
-    ).one_or_none()
-    if command is None:
-        return None
-    return command.check_id, command.attempt_no
+        .limit(limit)
+    )
+    return [DeliveryCommand(*row, route) for row in await session.execute(statement)]
 
 
-def mark_published(session: Session, check_id: UUID, attempt_no: int) -> None:
-    session.execute(
+async def mark_published(session: AsyncSession, commands: list[DeliveryCommand]) -> None:
+    if not commands:
+        return
+    await session.execute(
         update(RequestedJob)
         .where(
-            RequestedJob.check_id == check_id,
-            RequestedJob.attempt_no == attempt_no,
+            tuple_(RequestedJob.check_id, RequestedJob.attempt_no, RequestedJob.delivery_no).in_(
+                [(command.check_id, command.attempt_no, command.delivery_no) for command in commands]
+            ),
             RequestedJob.published_at.is_(None),
         )
         .values(published_at=func.now())

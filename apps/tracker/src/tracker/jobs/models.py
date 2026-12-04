@@ -53,10 +53,12 @@ class CheckJob(Base):
             name="fk_job_geo_point",
         ),
         CheckConstraint(
-            "status IN ('PENDING', 'SUCCEEDED')",
+            "status IN ('PENDING', 'SUCCEEDED', 'FAILED')",
             name="ck_job_status",
         ),
         CheckConstraint("attempt_no > 0", name="ck_job_attempt_no"),
+        CheckConstraint("(status = 'FAILED') = (failure_code IS NOT NULL)", name="ck_job_failure"),
+        Index("ix_job_pending_run", "run_id", postgresql_where=text("status = 'PENDING'")),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -69,12 +71,14 @@ class CheckJob(Base):
     col_no: Mapped[int]
     status: Mapped[str] = mapped_column(String(16))
     attempt_no: Mapped[int] = mapped_column(server_default="1")
+    failure_code: Mapped[str | None] = mapped_column(String(64))
 
 
 class RequestedJob(Base):
     __tablename__ = "requested_jobs"
     __table_args__ = (
         CheckConstraint("attempt_no > 0", name="ck_requested_job_attempt_no"),
+        CheckConstraint("delivery_no > 0", name="ck_requested_job_delivery_no"),
         Index(
             "ix_requested_job_unpublished",
             "available_at",
@@ -90,6 +94,8 @@ class RequestedJob(Base):
         DateTime(timezone=True), server_default=text("now()")
     )
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivery_no: Mapped[int] = mapped_column(server_default="1")
+    error_code: Mapped[str | None] = mapped_column(String(64))
 
 
 class PositionObservation(Base):

@@ -32,8 +32,17 @@ class TrackingRun(Base):
         UniqueConstraint("project_id", "idempotency_key", name="uq_run_project_key"),
         UniqueConstraint("id", "config_id", name="uq_run_id_config"),
         CheckConstraint(
-            "status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED')",
+            "status IN ('PENDING', 'RUNNING', 'COMPLETED', 'PARTIAL_FAILED', 'FAILED')",
             name="ck_run_status",
+        ),
+        CheckConstraint(
+            "queue_class IN ('small', 'bulk') AND "
+            "(status <> 'RUNNING' OR (deadline_at IS NOT NULL AND queue_class IS NOT NULL))",
+            name="ck_run_scheduling",
+        ),
+        Index(
+            "ix_run_running_deadline", "deadline_at", "id",
+            postgresql_where=text("status = 'RUNNING'"),
         ),
         Index(
             "ix_run_pending_planning", "accepted_at", "id",
@@ -50,6 +59,8 @@ class TrackingRun(Base):
     accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    queue_class: Mapped[str | None] = mapped_column(String(8))
 
     config: Mapped[ProjectConfigVersion] = relationship(lazy="raise")
     locations: Mapped[list[RunLocation]] = relationship(

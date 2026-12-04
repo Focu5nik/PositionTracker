@@ -1,12 +1,25 @@
 from dataclasses import dataclass
+from datetime import timedelta
+from random import uniform
+from typing import Protocol
 from uuid import UUID
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+
+from apps.tracker_contract import CatalogCode
 
 from ..grids.service import read_point_coordinates
 from ..projects.runs import read_run_check_inputs
-from ..providers.contract import ProviderPort, SearchRequest, SearchResult
-from .models import CheckJob, PositionObservation
+from ..projects.runs.policy import QueueClass
+from ..projects.runs.repository import has_execution_time
+from ..providers.contract import (
+    ProviderPort,
+    SearchRequest,
+    SearchResult,
+    TemporaryProviderError,
+)
+from .models import CheckJob, PositionObservation, RequestedJob
 from .ranking import detect_position
 
 
@@ -19,6 +32,12 @@ class CheckExecution:
     tenant_id: int
     request: SearchRequest
     attempt_no: int
+    delivery_no: int
+    queue_class: QueueClass
+
+
+class StartQuota(Protocol):
+    def wait_seconds(self, catalog: CatalogCode, queue_class: QueueClass) -> float: ...
 
 
 def execute_check(
@@ -28,19 +47,38 @@ def execute_check(
     provider: ProviderPort,
     *,
     top_n: int,
+    delivery_no: int = 1,
+    quota: StartQuota | None = None,
 ) -> PositionObservation | None:
-    prepared = prepare_check(session, check_id, attempt_no=attempt_no, top_n=top_n)
+    prepared = prepare_check(
+        session, check_id, attempt_no=attempt_no, delivery_no=delivery_no, top_n=top_n
+    )
     if not isinstance(prepared, CheckExecution):
         return prepared
-    result = provider.search(prepared.request)
+    if quota is not None:
+        delay = quota.wait_seconds(prepared.request.catalog_code, prepared.queue_class)
+        if delay:
+            reschedule(session, check_id, prepared, delay=delay)
+            return None
+        with session.begin():
+            # The quota check is outside PostgreSQL and the delivery can change while it runs.
+            job = session.get(CheckJob, check_id, populate_existing=True)
+            if job is None or not current_delivery(session, job, attempt_no, delivery_no):
+                return None
+
+    try:
+        result = provider.search(prepared.request)
+    except TemporaryProviderError:
+        reschedule(session, check_id, prepared)
+        return None
     return save_observation(session, check_id, prepared, result)
 
 
 def prepare_check(
-    session: Session, check_id: UUID, *, top_n: int, attempt_no: int
+    session: Session, check_id: UUID, *, top_n: int, attempt_no: int, delivery_no: int
 ) -> CheckExecution | PositionObservation | None:
     with session.begin():
-        job = session.get(CheckJob, check_id)
+        job = session.get(CheckJob, check_id, populate_existing=True)
         if job is None:
             raise CheckNotFound(check_id)
         if job.attempt_no != attempt_no:
@@ -52,7 +90,7 @@ def prepare_check(
             session.expunge(observation)
             return observation
 
-        if job.status != "PENDING":
+        if not current_delivery(session, job, attempt_no, delivery_no):
             return None
 
         inputs = read_run_check_inputs(
@@ -72,7 +110,58 @@ def prepare_check(
             target_place_id=inputs.external_place_id,
             top_n=top_n,
         )
-        return CheckExecution(inputs.tenant_id, request, job.attempt_no)
+        return CheckExecution(inputs.tenant_id, request, attempt_no, delivery_no, inputs.queue_class)
+
+
+def current_delivery(session: Session, job: CheckJob, attempt_no: int, delivery_no: int) -> bool:
+    if job.status != "PENDING" or job.attempt_no != attempt_no:
+        return False
+    return bool(session.scalar(
+        select(RequestedJob.check_id).where(
+            RequestedJob.check_id == job.id,
+            RequestedJob.attempt_no == attempt_no,
+            RequestedJob.delivery_no == delivery_no,
+            RequestedJob.available_at <= func.clock_timestamp(),
+        )
+    )) and has_execution_time(session, job.run_id)
+
+
+def reschedule(
+    session: Session, check_id: UUID, execution: CheckExecution, *, delay: float | None = None
+) -> None:
+    with session.begin():
+        job = session.get(CheckJob, check_id, with_for_update=True, populate_existing=True)
+        if job is None or job.status != "PENDING" or job.attempt_no != execution.attempt_no:
+            return
+        requested = session.get(
+            RequestedJob, (check_id, execution.attempt_no), with_for_update=True, populate_existing=True
+        )
+        if (
+            requested is None
+            or requested.delivery_no != execution.delivery_no
+            or not has_execution_time(session, job.run_id)
+        ):
+            return
+
+        now = session.execute(select(func.clock_timestamp())).scalar_one()
+        if delay is not None:
+            requested.delivery_no += 1
+            requested.available_at = now + timedelta(seconds=delay)
+            requested.published_at = None
+            return
+
+        requested.error_code = "TEMPORARY_PROVIDER_ERROR"
+        if job.attempt_no >= 3:
+            job.status = "FAILED"
+            job.failure_code = requested.error_code
+            return
+
+        delay = (5, 10)[job.attempt_no - 1] + uniform(0, 0.5)
+        job.attempt_no += 1
+        session.add(RequestedJob(
+            check_id=check_id, attempt_no=job.attempt_no,
+            available_at=now + timedelta(seconds=delay),
+        ))
 
 
 def save_observation(
@@ -91,7 +180,7 @@ def save_observation(
             return None
         observation = session.get(PositionObservation, check_id)
         if observation is None:
-            if job.status != "PENDING":
+            if job.status != "PENDING" or not has_execution_time(session, job.run_id):
                 return None
             observation = PositionObservation(
                 check_id=check_id,

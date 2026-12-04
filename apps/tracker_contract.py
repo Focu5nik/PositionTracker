@@ -33,7 +33,7 @@ IDEMPOTENCY_HEADER = "Idempotency-Key"
 IDEMPOTENCY_PATTERN = r"[A-Za-z0-9._~-]+"
 MAX_IDEMPOTENCY_LENGTH = 128
 CatalogId = Annotated[int, Field(strict=True, gt=0, le=MAX_TENANT_ID)]
-RunStatus = Literal["PENDING", "RUNNING", "COMPLETED", "FAILED"]
+RunStatus = Literal["PENDING", "RUNNING", "COMPLETED", "PARTIAL_FAILED", "FAILED"]
 
 
 class CatalogCode(StrEnum):

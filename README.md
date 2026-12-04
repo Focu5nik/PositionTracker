@@ -20,7 +20,9 @@ docker compose exec -T monolith python -m apps.monolith.manage migrate
 | FastAPI | `tracker:8000` | `http://localhost:8001` |
 | PostgreSQL | `postgres:5432` | — |
 | RabbitMQ | `rabbitmq:5672` | `http://localhost:15672` для веб-интерфейса |
-| Planner, Dispatcher и Celery worker | `planner`, `dispatcher`, `worker` | — |
+| Redis | `redis:6379` | — |
+| Планирование и доставка | `planner`, `dispatcher`, `finalizer` | — |
+| Celery worker | `worker-{maps,directory,catalog3}-{small,bulk}` | — |
 
 Для входа в RabbitMQ используй `RABBITMQ_USER` и `RABBITMQ_PASSWORD` из `.env`. Имя базы и роль Django задаются через `MONOLITH_DB_NAME` и `MONOLITH_DB_USER`, FastAPI — через `TRACKER_DB_NAME` и `TRACKER_DB_USER`. Compose передаёт эти параметры приложениям и SQL инициализации PostgreSQL. `migrate` применяет встроенные Django-миграции и создаёт пять таблиц каталога в базе монолита. Откат через `python -m apps.monolith.manage migrate catalog zero` удаляет таблицы каталога и их данные. Для проверки отката используй отдельную тестовую БД.
 
@@ -87,6 +89,14 @@ with urlopen(request, timeout=5) as response:
 
 Ответ содержит `service`, `tenant_id`, `scopes` и имя подключённой базы `database`.
 
+## Переход на v0.10
+
+В прежнем Compose останови `tracker`, `planner`, `dispatcher` и `worker`, затем переключи код и выполни `docker compose up --build --wait`. Ревизия `0009` сохраняет Run и наблюдения, назначает класс уже спланированным открытым Run и рассчитывает дедлайн от переключения по оставшимся проверкам. Dispatcher заново публикует актуальные команды в очереди с префиксом `tracking.v3`. Старые команды v2 обслуживаются только сборкой v0.9.
+
+Для отката останови Tracker API, Planner, Dispatcher, Finalizer и все шесть worker v0.10. Выполни `docker compose run --rm --no-deps tracker-migrate python -m alembic downgrade 0008`, затем запусти v0.9 с его очередью. Актуальные команды `PENDING` будут переопубликованы в v2 с сохранёнными номерами попыток. При наличии Run `PARTIAL_FAILED` или проверок `FAILED` команда отката завершится ошибкой до изменения схемы.
+
+Клиенты Tracker и Django должны принимать `PARTIAL_FAILED` в ответах API. [ADR-0017](docs/adr/0017-run-deadlines-and-provider-quotas.md)
+
 ## Переход на v0.9
 
 При обновлении с ранней сборки v0.9 сначала останови `tracker`, `planner`, `dispatcher` и `worker` командой `docker compose stop tracker planner dispatcher worker`. Затем `docker compose up --build --wait` применит миграции и поднимет фоновые процессы. Ревизия `0008` создаёт `requested_jobs`, возвращает незавершённые захваты в `PENDING` и ставит команды для этих проверок. ID заданий, Run и наблюдения сохраняются. Новые процессы используют `tracking.fake.v2`. Если развёртывание переопределяет `TRACKER_CHECK_QUEUE`, выдели отдельное имя для команд новой формы.
@@ -97,7 +107,7 @@ with urlopen(request, timeout=5) as response:
 
 Ревизия `0005` добавляет наблюдения и статус `SUCCEEDED` для заданий поверх `0004` с существующими проектами, запусками и заданиями. Ревизия `0006` удаляет копию `run_id` из наблюдений, сохраняя связь с запуском через задание. Откат до `0005` восстанавливает столбец из заданий. Откат до `0004` доступен до появления наблюдений или заданий `SUCCEEDED`. [ADR-0014](docs/adr/0014-check-execution.md)
 
-Внутренний сервис `execute_check` может выполнить одно запланированное задание. Для проверки 10 эталонных выдач на PostgreSQL запусти `docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 tracker python -m pytest tests/test_tracker_execution.py`.
+Для проверки 10 эталонных выдач на PostgreSQL запусти `docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 tracker python -m pytest tests/test_tracker_execution.py`.
 
 ## Переход на v0.7
 
@@ -215,24 +225,19 @@ Django передаёт исходный ключ в `POST /internal/v1/tracking
 
 После ответа `202` фоновый сервис `planner` сам подбирает Run в статусе `PENDING` и создаёт задания. После перезапуска он подбирает и ранее принятые Run. Ручной CLI появился в v0.7 как временное решение до появления фонового Planner в v0.9.
 
-`GET /api/v1/runs/{id}` со scope `tracker:projects:read` возвращает закреплённые фразы, карточки и сетки, `scheduled_at`, `accepted_at`, `started_at`, `finished_at`, `skipped_location_ids` и два счётчика. `check_count` показывает число запланированных заданий, `succeeded_check_count` — число сохранённых результатов. Когда у непустого Run счётчики сравнялись, результаты всех проверок записаны. Статус такого Run в v0.9 остаётся `RUNNING`. Для филиала без карточки поля `grid` и `external_place_id` равны `null`.
+`GET /api/v1/runs/{id}` со scope `tracker:projects:read` возвращает закреплённые фразы, карточки и сетки, `scheduled_at`, `accepted_at`, `started_at`, `finished_at`, `skipped_location_ids` и два счётчика. `check_count` показывает число запланированных заданий, `succeeded_check_count` — число сохранённых результатов. Finalizer сохраняет `COMPLETED`, когда все проверки успешны, `PARTIAL_FAILED` при смеси успехов и ошибок и `FAILED`, когда все проверки завершились ошибкой. По дедлайну открытые проверки получают `RUN_DEADLINE_EXCEEDED`. Для филиала без карточки поля `grid` и `external_place_id` равны `null`.
 
-Для диагностики вызови `docker compose logs --tail=100 planner dispatcher worker`. Пустой `published_at` у текущей команды открытой проверки означает, что Dispatcher ещё не записал подтверждение публикации. Если публикация подтверждена, а worker завершился до записи результата, проверка остаётся `PENDING`. В v0.9 её можно повторить вручную, отправив UUID и номер попытки `1`.
+На каталог приходится по очереди и процессу Celery для `small` и `bulk`. Стартовые доли в Redis составляют 3 и 2 вызова в секунду при общем лимите 5. `TRACKER_PROVIDER_RATES` задаёт доли отдельного каталога, например `{"fake_maps":{"small":6,"bulk":4}}`. Применяй одинаковую конфигурацию к Planner, Dispatcher, миграции и всем worker.
+
+Одна реплика Dispatcher пополняет очереди трёх каталогов независимо. В каждом каталоге цикл чередует батчи `small` и `bulk` и берёт следующий, когда в очереди есть место под целый батч. При стандартных долях размер батча равен 3 или 2, а целевой запас готовых сообщений — 30 или 20. Остальные команды ждут в PostgreSQL. При обновлении внутри v0.10 останови `docker compose stop dispatcher`, затем запусти `docker compose up -d --no-deps --build dispatcher`. Для отката запусти предыдущую сборку Dispatcher с теми же очередями и БД. [ADR-0018](docs/adr/0018-dispatcher-batch-refill.md)
+
+Для диагностики вызови `docker compose logs --tail=100 planner dispatcher finalizer worker-maps-small`. Пустой `published_at` означает, что для текущей доставки ещё не записано подтверждение. Команда может ждать свободного места в RabbitMQ. Временная ошибка FakeProvider создаёт следующую логическую попытку, ожидание квоты переносит доставку той же попытки. Сообщения, исчерпавшие лимит возвратов брокера, можно найти в `tracking.v3.dead`.
+
+Проверка с реальным ожиданием команды в RabbitMQ запускается отдельно и занимает больше двух минут.
 
 ```powershell
-$checkId = '<check_id>'
-@'
-import os
-from uuid import UUID
-
-from tracker.check_delivery.celery_app import CheckPublisher, app
-
-with app.connection_for_write() as connection:
-    CheckPublisher(connection)(UUID(os.environ["POSITION_CHECK_ID"]), 1)
-'@ | docker compose exec -T -e "POSITION_CHECK_ID=$checkId" dispatcher python -
+docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 -e RUN_TRACKER_ASYNC_TESTS=1 -e RUN_TRACKER_LONG_DELIVERY_WAIT=1 dispatcher python -m pytest --tb=short tests/test_tracker_delivery.py::test_post_to_real_celery_worker_without_manual_planning
 ```
-
-Автоматическое восстановление после сбоя исполнения относится к v0.10.
 
 ## Демо-данные и админка
 

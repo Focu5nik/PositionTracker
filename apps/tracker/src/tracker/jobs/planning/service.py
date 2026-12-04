@@ -63,5 +63,5 @@ async def plan_run(session: AsyncSession, run_id: UUID) -> PlanResult:
         await enqueue_pending_checks(session, run.id)
         count = await count_checks(session, run_id)
 
-        status = await planning.mark_planned(session, run.id, count)
+        status = await planning.mark_planned(session, run, count)
         return PlanResult(run.id, status, count)

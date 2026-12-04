@@ -14,7 +14,6 @@ from apps.tracker.src.tracker.jobs.ranking import PositionOutcome
 from apps.tracker.src.tracker.providers.contract import (
     SearchItem,
     SearchResult,
-    TemporaryProviderError,
 )
 from apps.tracker.src.tracker.providers.fake import FakeProvider
 from apps.tracker_contract import PROJECTS_READ_SCOPE, RUNS_WRITE_SCOPE
@@ -81,14 +80,14 @@ class RecordingProvider:
         return self.adapter.search(request)
 
 
-def execute(schema, *check_ids, provider, top_n=FIXTURE["top_n"]):
+def execute(schema, *check_ids, provider, top_n=FIXTURE["top_n"], attempt_no=1):
     with Session(schema[1]) as session:
         def assert_outside_transaction():
             assert not session.in_transaction()
 
         adapter = RecordingProvider(provider, before_search=assert_outside_transaction)
         return [
-            execute_check(session, check_id, 1, adapter, top_n=top_n)
+            execute_check(session, check_id, attempt_no, adapter, top_n=top_n)
             for check_id in check_ids
         ]
 
@@ -199,13 +198,13 @@ def test_temporary_failure_leaves_pending_then_retry_and_repeat_succeed(schema, 
     with pytest.raises(CheckNotFound):
         execute(schema, uuid4(), provider=failing)
     assert not failing.requests
-    with pytest.raises(TemporaryProviderError):
-        execute(schema, check_id, provider=failing)
+    assert execute(schema, check_id, provider=failing) == [None]
     row = persisted_check(schema, check_id)
     assert (row.status, row.check_id) == ("PENDING", None)
 
     provider = RecordingProvider(FakeProvider(clock=lambda: OBSERVED_AT))
-    first, repeated = execute(schema, check_id, check_id, provider=provider)
+    query(schema, "UPDATE requested_jobs SET available_at = now() WHERE attempt_no = 2")
+    first, repeated = execute(schema, check_id, check_id, provider=provider, attempt_no=2)
     assert len(provider.requests) == 1
     assert first.check_id == repeated.check_id == check_id
     assert first.rank == repeated.rank == 2
@@ -277,7 +276,7 @@ def test_observation_migration_round_trip_on_populated_v07(schema, maps_check):
     with pytest.raises(DBAPIError, match="v0.8 downgrade requires no observations"):
         migrations.downgrade(config, "0004")
     [revision] = query(schema, "SELECT version_num FROM alembic_version")
-    assert revision.version_num == "0008"
+    assert revision.version_num == "0009"
     assert persisted_check(schema, check_id).status == "SUCCEEDED"
 
 
