@@ -1,12 +1,13 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, contains_eager, joinedload, selectinload
 
 from apps.tracker_contract import CatalogCode
 
+from ...jobs.progress import check_progress
 from ..models import ProjectConfigVersion, ProjectKeyword, TrackingProject
 from .models import RunLocation, TrackingRun
 from .policy import QueueClass
@@ -48,11 +49,21 @@ async def find_by_key(
 
 async def find_run(
     session: AsyncSession, tenant_id: int, run_id: UUID
-) -> tuple[TrackingRun, int, str] | None:
+) -> tuple[TrackingRun, int, str, int, int, int] | None:
+    progress = check_progress(TrackingRun.id).lateral("check_progress")
     result = await session.execute(
-        select(TrackingRun, TrackingProject.company_id, TrackingProject.catalog_code)
+        select(
+            TrackingRun,
+            TrackingProject.company_id,
+            TrackingProject.catalog_code,
+            progress.c.total,
+            progress.c.succeeded,
+            progress.c.failed,
+        )
+        .select_from(TrackingRun)
         .join(TrackingRun.config)
         .join(TrackingProject, TrackingProject.id == TrackingRun.project_id)
+        .join(progress, true())
         .where(TrackingProject.tenant_id == tenant_id, TrackingRun.id == run_id)
         .options(
             contains_eager(TrackingRun.config).selectinload(
@@ -64,8 +75,8 @@ async def find_run(
     row = result.one_or_none()
     if row is None:
         return None
-    run, company_id, catalog_code = row
-    return run, company_id, catalog_code
+    run, company_id, catalog_code, total, succeeded, failed = row
+    return run, company_id, catalog_code, total, succeeded, failed
 
 
 @dataclass(frozen=True)

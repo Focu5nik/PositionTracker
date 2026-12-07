@@ -1,18 +1,22 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from datetime import datetime
 from threading import Barrier, Event
 from uuid import UUID, uuid4
 
 import jwt
 import pytest
-from sqlalchemy import text
+from alembic import command as migrations
+from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 
 from apps.tracker.src.tracker.core.db import database_url
 from apps.tracker.src.tracker.grids.service import GridKey, ensure_grid
-from apps.tracker.src.tracker.jobs import plan_run
+from apps.tracker.src.tracker.jobs.planning.service import plan_run
 from apps.tracker.src.tracker.projects import repository
+from apps.tracker.src.tracker.projects.runs.finalization import finalize_one
 from apps.tracker.src.tracker.projects.runs.router import RUNS_PATH
 from apps.tracker_contract import (
     INTERNAL_RUNS_PATH,
@@ -112,8 +116,20 @@ def test_accept_and_plan_independent_runs(
     runs = response.json()["runs"]
     assert [run["catalog_code"] for run in runs] == sorted(catalogs)
     assert {run["status"] for run in runs} == {"PENDING"}
+    assert set(runs[0]) == {"run_id", "catalog_code", "config_version", "status"}
     assert counts(schema) == (len(catalogs), 3, 75, 0)
     first = runs[0]["run_id"]
+    pending = get_run(database_client, headers, runs[0])
+    assert pending.items() >= {
+        "status": "PENDING",
+        "deadline_at": None,
+        "finished_at": None,
+        "check_count": 0,
+        "succeeded_check_count": 0,
+        "failed_check_count": 0,
+        "pending_check_count": 0,
+        "progress_pct": 0.0,
+    }.items()
     results = run_async(plan(first, first))
     assert [result.check_count for result in results] == [150, 150]
     assert {result.status for result in results} == {"RUNNING"}
@@ -198,6 +214,12 @@ def test_missing_cards_and_independent_reporting(
         "COMPLETED", 0, 0
     )
     assert result["finished_at"] is not None
+    assert result.items() >= {
+        "deadline_at": None,
+        "failed_check_count": 0,
+        "pending_check_count": 0,
+        "progress_pct": 100.0,
+    }.items()
     assert result["skipped_location_ids"] == [101, 102, 103]
     assert result["config"]["locations"][0] == {
         "location_id": 101,
@@ -211,6 +233,114 @@ def test_missing_cards_and_independent_reporting(
         {"id": runs["fake_catalog_3"]["run_id"]},
     )
     assert get_run(database_client, headers, maps)["check_count"] == 100
+
+
+def test_historical_completed_run_reports_progress_without_deadline(
+    database_client, projects, headers, schema
+):
+    data = command(["fake_maps"])
+    data["locations"] = data["locations"][:1]
+    [receipt] = submit(database_client, headers, data).json()["runs"]
+    run_id = receipt["run_id"]
+    run_async(plan(run_id))
+    query(
+        schema, "UPDATE check_jobs SET status = 'SUCCEEDED' WHERE run_id = :id",
+        {"id": run_id},
+    )
+    with Session(schema[1]) as session:
+        assert finalize_one(session)
+    _, _, config = schema
+    migrations.downgrade(config, "0008")
+    migrations.upgrade(config, "0009")
+
+    read = get_run(database_client, headers, receipt)
+    assert read.items() >= {
+        "status": "COMPLETED",
+        "deadline_at": None,
+        "check_count": 50,
+        "succeeded_check_count": 50,
+        "failed_check_count": 0,
+        "pending_check_count": 0,
+        "progress_pct": 100.0,
+    }.items()
+    assert read["finished_at"] is not None
+
+
+def test_get_run_reads_one_snapshot_across_finalizer_commit(
+    database_client, projects, headers, schema
+):
+    data = command(["fake_maps"])
+    data["locations"] = data["locations"][:2]
+    [receipt] = submit(database_client, headers, data).json()["runs"]
+    run_id = receipt["run_id"]
+    assert run_async(plan(run_id))[0].check_count == 100
+    query(
+        schema,
+        """UPDATE check_jobs SET status = 'SUCCEEDED' WHERE id IN (
+            SELECT id FROM check_jobs WHERE run_id = :id ORDER BY id LIMIT 95
+        )""",
+        {"id": run_id},
+    )
+    query(
+        schema,
+        """WITH retried AS (
+            UPDATE check_jobs SET attempt_no = 2 WHERE id = (
+                SELECT id FROM check_jobs WHERE run_id = :id AND status = 'PENDING'
+                ORDER BY id LIMIT 1
+            ) RETURNING id, attempt_no
+        )
+        INSERT INTO requested_jobs (check_id, attempt_no) SELECT id, attempt_no FROM retried""",
+        {"id": run_id},
+    )
+    [row] = query(
+        schema,
+        """UPDATE tracking_runs SET deadline_at = clock_timestamp() - interval '1 second'
+        WHERE id = :id RETURNING deadline_at""",
+        {"id": run_id},
+    )
+
+    finalized = False
+    run_and_check_selects = []
+
+    def finalize_after_run_select(conn, cursor, statement, params, context, executemany):
+        nonlocal finalized
+        if "tracking_runs" in statement or "check_jobs" in statement:
+            run_and_check_selects.append(statement)
+        if not finalized and "FROM tracking_runs" in statement:
+            with Session(schema[1]) as session:
+                finalized = finalize_one(session)
+            assert finalized
+
+    engine = database_client.app.state.sessions.kw["bind"].sync_engine
+    event.listen(engine, "after_cursor_execute", finalize_after_run_select)
+    try:
+        before = get_run(database_client, headers, receipt)
+    finally:
+        event.remove(engine, "after_cursor_execute", finalize_after_run_select)
+    assert finalized
+    assert len(run_and_check_selects) == 1
+    assert before.items() >= {
+        "status": "RUNNING",
+        "finished_at": None,
+        "check_count": 100,
+        "succeeded_check_count": 95,
+        "failed_check_count": 0,
+        "pending_check_count": 5,
+        "progress_pct": 95.0,
+    }.items()
+    assert datetime.fromisoformat(before["deadline_at"]) == row.deadline_at
+
+    after = get_run(database_client, headers, receipt)
+    assert after.items() >= {
+        "status": "PARTIAL_FAILED",
+        "deadline_at": before["deadline_at"],
+        "check_count": 100,
+        "succeeded_check_count": 95,
+        "failed_check_count": 5,
+        "pending_check_count": 0,
+        "progress_pct": 100.0,
+    }.items()
+    assert datetime.fromisoformat(after["finished_at"]) >= row.deadline_at
 
 
 @pytest.mark.parametrize(
@@ -303,6 +433,7 @@ def test_missing_project_and_tenant_isolation(
     assert submit(database_client, headers, command()).status_code == 404
     assert counts(schema) == (0, 0, 0, 0)
     single = submit(database_client, headers, command(["fake_maps"])).json()["runs"][0]
+    run_async(plan(single["run_id"]))
     other = authorization(
         private_key_pem, RUNS_WRITE_SCOPE, PROJECTS_READ_SCOPE, tenant_id=2
     )
