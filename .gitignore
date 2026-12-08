@@ -14,7 +14,9 @@ __pycache__/
 backend/.coverage
 client/web/dist/
 client/web/node_modules/
-.vscode/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
 docs/learning
 
 logs

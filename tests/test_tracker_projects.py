@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 from alembic import command
+from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -190,7 +191,7 @@ def test_tracker_downgrade_refuses_new_projects(
     with engine.connect() as conn:
         assert (
             conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            == "0009"
+            == ScriptDirectory.from_config(config).get_current_head()
         )
         assert (
             conn.execute(text("SELECT count(*) FROM tracking_projects")).scalar_one()

@@ -57,8 +57,12 @@ class CheckJob(Base):
             name="ck_job_status",
         ),
         CheckConstraint("attempt_no > 0", name="ck_job_attempt_no"),
-        CheckConstraint("(status = 'FAILED') = (failure_code IS NOT NULL)", name="ck_job_failure"),
-        Index("ix_job_pending_run", "run_id", postgresql_where=text("status = 'PENDING'")),
+        CheckConstraint(
+            "(status = 'FAILED') = (failure_code IS NOT NULL)", name="ck_job_failure"
+        ),
+        Index(
+            "ix_job_pending_run", "run_id", postgresql_where=text("status = 'PENDING'")
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -88,7 +92,9 @@ class RequestedJob(Base):
         ),
     )
 
-    check_id: Mapped[UUID] = mapped_column(ForeignKey("check_jobs.id"), primary_key=True)
+    check_id: Mapped[UUID] = mapped_column(
+        ForeignKey("check_jobs.id"), primary_key=True
+    )
     attempt_no: Mapped[int] = mapped_column(primary_key=True)
     available_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
@@ -108,8 +114,9 @@ class PositionObservation(Base):
         ),
     )
 
-    check_id: Mapped[UUID] = mapped_column(ForeignKey("check_jobs.id"), primary_key=True)
-    tenant_id: Mapped[int] = mapped_column(BigInteger)
+    check_id: Mapped[UUID] = mapped_column(
+        ForeignKey("check_jobs.id"), primary_key=True
+    )
     result_version: Mapped[int] = mapped_column(server_default="1")
     outcome: Mapped[str] = mapped_column(String(16))
     rank: Mapped[int | None]

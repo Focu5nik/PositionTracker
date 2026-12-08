@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ruff=.venv/bin/ruff
+if [[ -x .venv/Scripts/ruff.exe ]]; then
+    ruff=.venv/Scripts/ruff.exe
+fi
+
+git diff --cached --name-only --no-renames --diff-filter=AM -z -- '*.py' '*.pyi' |
+(
+    result=0
+    while IFS= read -r -d '' path; do
+        entry=$(git ls-files --stage -- ":(literal)$path")
+        case "$entry" in
+            '100644 '*|'100755 '*) ;;
+            *) continue ;;
+        esac
+
+        if [[ ! -x "$ruff" ]]; then
+            printf 'Ruff is missing from .venv. Run uv sync --locked.\n' >&2
+            exit 1
+        fi
+
+        if git show ":$path" | "$ruff" format --check --stdin-filename "$path" -; then
+            continue
+        else
+            check_status=$?
+        fi
+        if [[ "$check_status" != 1 ]]; then
+            exit "$check_status"
+        fi
+
+        if git diff --quiet -- ":(literal)$path"; then
+            "$ruff" format -- "$path"
+            printf 'Review the formatting and stage the file again: %s\n' "$path" >&2
+        else
+            printf 'Format and stage the intended changes manually: %s has unstaged changes.\n' "$path" >&2
+        fi
+        result=1
+    done
+    exit "$result"
+)

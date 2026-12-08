@@ -120,16 +120,19 @@ def test_accept_and_plan_independent_runs(
     assert counts(schema) == (len(catalogs), 3, 75, 0)
     first = runs[0]["run_id"]
     pending = get_run(database_client, headers, runs[0])
-    assert pending.items() >= {
-        "status": "PENDING",
-        "deadline_at": None,
-        "finished_at": None,
-        "check_count": 0,
-        "succeeded_check_count": 0,
-        "failed_check_count": 0,
-        "pending_check_count": 0,
-        "progress_pct": 0.0,
-    }.items()
+    assert (
+        pending.items()
+        >= {
+            "status": "PENDING",
+            "deadline_at": None,
+            "finished_at": None,
+            "check_count": 0,
+            "succeeded_check_count": 0,
+            "failed_check_count": 0,
+            "pending_check_count": 0,
+            "progress_pct": 0.0,
+        }.items()
+    )
     results = run_async(plan(first, first))
     assert [result.check_count for result in results] == [150, 150]
     assert {result.status for result in results} == {"RUNNING"}
@@ -210,16 +213,21 @@ def test_missing_cards_and_independent_reporting(
         ("RUNNING", 100),
     ]
     result = get_run(database_client, headers, directory)
-    assert (result["status"], result["check_count"], result["succeeded_check_count"]) == (
-        "COMPLETED", 0, 0
-    )
+    assert (
+        result["status"],
+        result["check_count"],
+        result["succeeded_check_count"],
+    ) == ("COMPLETED", 0, 0)
     assert result["finished_at"] is not None
-    assert result.items() >= {
-        "deadline_at": None,
-        "failed_check_count": 0,
-        "pending_check_count": 0,
-        "progress_pct": 100.0,
-    }.items()
+    assert (
+        result.items()
+        >= {
+            "deadline_at": None,
+            "failed_check_count": 0,
+            "pending_check_count": 0,
+            "progress_pct": 100.0,
+        }.items()
+    )
     assert result["skipped_location_ids"] == [101, 102, 103]
     assert result["config"]["locations"][0] == {
         "location_id": 101,
@@ -244,7 +252,8 @@ def test_historical_completed_run_reports_progress_without_deadline(
     run_id = receipt["run_id"]
     run_async(plan(run_id))
     query(
-        schema, "UPDATE check_jobs SET status = 'SUCCEEDED' WHERE run_id = :id",
+        schema,
+        "UPDATE check_jobs SET status = 'SUCCEEDED' WHERE run_id = :id",
         {"id": run_id},
     )
     with Session(schema[1]) as session:
@@ -254,15 +263,18 @@ def test_historical_completed_run_reports_progress_without_deadline(
     migrations.upgrade(config, "0009")
 
     read = get_run(database_client, headers, receipt)
-    assert read.items() >= {
-        "status": "COMPLETED",
-        "deadline_at": None,
-        "check_count": 50,
-        "succeeded_check_count": 50,
-        "failed_check_count": 0,
-        "pending_check_count": 0,
-        "progress_pct": 100.0,
-    }.items()
+    assert (
+        read.items()
+        >= {
+            "status": "COMPLETED",
+            "deadline_at": None,
+            "check_count": 50,
+            "succeeded_check_count": 50,
+            "failed_check_count": 0,
+            "pending_check_count": 0,
+            "progress_pct": 100.0,
+        }.items()
+    )
     assert read["finished_at"] is not None
 
 
@@ -302,7 +314,9 @@ def test_get_run_reads_one_snapshot_across_finalizer_commit(
     finalized = False
     run_and_check_selects = []
 
-    def finalize_after_run_select(conn, cursor, statement, params, context, executemany):
+    def finalize_after_run_select(
+        conn, cursor, statement, params, context, executemany
+    ):
         nonlocal finalized
         if "tracking_runs" in statement or "check_jobs" in statement:
             run_and_check_selects.append(statement)
@@ -319,27 +333,33 @@ def test_get_run_reads_one_snapshot_across_finalizer_commit(
         event.remove(engine, "after_cursor_execute", finalize_after_run_select)
     assert finalized
     assert len(run_and_check_selects) == 1
-    assert before.items() >= {
-        "status": "RUNNING",
-        "finished_at": None,
-        "check_count": 100,
-        "succeeded_check_count": 95,
-        "failed_check_count": 0,
-        "pending_check_count": 5,
-        "progress_pct": 95.0,
-    }.items()
+    assert (
+        before.items()
+        >= {
+            "status": "RUNNING",
+            "finished_at": None,
+            "check_count": 100,
+            "succeeded_check_count": 95,
+            "failed_check_count": 0,
+            "pending_check_count": 5,
+            "progress_pct": 95.0,
+        }.items()
+    )
     assert datetime.fromisoformat(before["deadline_at"]) == row.deadline_at
 
     after = get_run(database_client, headers, receipt)
-    assert after.items() >= {
-        "status": "PARTIAL_FAILED",
-        "deadline_at": before["deadline_at"],
-        "check_count": 100,
-        "succeeded_check_count": 95,
-        "failed_check_count": 5,
-        "pending_check_count": 0,
-        "progress_pct": 100.0,
-    }.items()
+    assert (
+        after.items()
+        >= {
+            "status": "PARTIAL_FAILED",
+            "deadline_at": before["deadline_at"],
+            "check_count": 100,
+            "succeeded_check_count": 95,
+            "failed_check_count": 5,
+            "pending_check_count": 0,
+            "progress_pct": 100.0,
+        }.items()
+    )
     assert datetime.fromisoformat(after["finished_at"]) >= row.deadline_at
 
 
@@ -550,12 +570,11 @@ def test_endpoint_requires_monolith_scope_and_one_key(
     )
     for key in ("a,b", "x" * 129):
         assert submit(validation_client, headers, data, key).status_code == 422
-    assert (
-        validation_client.post(
-            f"/api/v1/projects/{uuid4()}/runs", headers=headers
-        ).status_code
-        == 404
+    retired_post = validation_client.post(
+        f"/api/v1/projects/{uuid4()}/runs", headers=headers
     )
+    assert retired_post.status_code == 405
+    assert retired_post.headers["Allow"] == "GET"
 
 
 def test_invalid_job_references(database_client, projects, headers, schema):
@@ -564,7 +583,9 @@ def test_invalid_job_references(database_client, projects, headers, schema):
     first_id = first["run_id"]
     run_async(plan(first_id))
     sample = query(
-        schema, "SELECT id, location_id FROM check_jobs WHERE run_id = :id LIMIT 1", {"id": first_id}
+        schema,
+        "SELECT id, location_id FROM check_jobs WHERE run_id = :id LIMIT 1",
+        {"id": first_id},
     )[0]
     wrong_keyword = get_run(database_client, headers, second)["config"]["keywords"][0][
         "keyword_id"

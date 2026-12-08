@@ -29,7 +29,6 @@ class CheckNotFound(Exception):
 
 @dataclass(frozen=True)
 class CheckExecution:
-    tenant_id: int
     request: SearchRequest
     attempt_no: int
     delivery_no: int
@@ -63,7 +62,9 @@ def execute_check(
         with session.begin():
             # The quota check is outside PostgreSQL and the delivery can change while it runs.
             job = session.get(CheckJob, check_id, populate_existing=True)
-            if job is None or not current_delivery(session, job, attempt_no, delivery_no):
+            if job is None or not current_delivery(
+                session, job, attempt_no, delivery_no
+            ):
                 return None
 
     try:
@@ -110,31 +111,48 @@ def prepare_check(
             target_place_id=inputs.external_place_id,
             top_n=top_n,
         )
-        return CheckExecution(inputs.tenant_id, request, attempt_no, delivery_no, inputs.queue_class)
+        return CheckExecution(request, attempt_no, delivery_no, inputs.queue_class)
 
 
-def current_delivery(session: Session, job: CheckJob, attempt_no: int, delivery_no: int) -> bool:
+def current_delivery(
+    session: Session, job: CheckJob, attempt_no: int, delivery_no: int
+) -> bool:
     if job.status != "PENDING" or job.attempt_no != attempt_no:
         return False
-    return bool(session.scalar(
-        select(RequestedJob.check_id).where(
-            RequestedJob.check_id == job.id,
-            RequestedJob.attempt_no == attempt_no,
-            RequestedJob.delivery_no == delivery_no,
-            RequestedJob.available_at <= func.clock_timestamp(),
+    return bool(
+        session.scalar(
+            select(RequestedJob.check_id).where(
+                RequestedJob.check_id == job.id,
+                RequestedJob.attempt_no == attempt_no,
+                RequestedJob.delivery_no == delivery_no,
+                RequestedJob.available_at <= func.clock_timestamp(),
+            )
         )
-    )) and has_execution_time(session, job.run_id)
+    ) and has_execution_time(session, job.run_id)
 
 
 def reschedule(
-    session: Session, check_id: UUID, execution: CheckExecution, *, delay: float | None = None
+    session: Session,
+    check_id: UUID,
+    execution: CheckExecution,
+    *,
+    delay: float | None = None,
 ) -> None:
     with session.begin():
-        job = session.get(CheckJob, check_id, with_for_update=True, populate_existing=True)
-        if job is None or job.status != "PENDING" or job.attempt_no != execution.attempt_no:
+        job = session.get(
+            CheckJob, check_id, with_for_update=True, populate_existing=True
+        )
+        if (
+            job is None
+            or job.status != "PENDING"
+            or job.attempt_no != execution.attempt_no
+        ):
             return
         requested = session.get(
-            RequestedJob, (check_id, execution.attempt_no), with_for_update=True, populate_existing=True
+            RequestedJob,
+            (check_id, execution.attempt_no),
+            with_for_update=True,
+            populate_existing=True,
         )
         if (
             requested is None
@@ -158,10 +176,13 @@ def reschedule(
 
         delay = (5, 10)[job.attempt_no - 1] + uniform(0, 0.5)
         job.attempt_no += 1
-        session.add(RequestedJob(
-            check_id=check_id, attempt_no=job.attempt_no,
-            available_at=now + timedelta(seconds=delay),
-        ))
+        session.add(
+            RequestedJob(
+                check_id=check_id,
+                attempt_no=job.attempt_no,
+                available_at=now + timedelta(seconds=delay),
+            )
+        )
 
 
 def save_observation(
@@ -184,7 +205,6 @@ def save_observation(
                 return None
             observation = PositionObservation(
                 check_id=check_id,
-                tenant_id=execution.tenant_id,
                 result_version=1,
                 outcome=position.outcome,
                 rank=position.rank,

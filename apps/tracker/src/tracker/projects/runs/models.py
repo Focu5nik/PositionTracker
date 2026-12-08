@@ -41,12 +41,22 @@ class TrackingRun(Base):
             name="ck_run_scheduling",
         ),
         Index(
-            "ix_run_running_deadline", "deadline_at", "id",
+            "ix_run_running_deadline",
+            "deadline_at",
+            "id",
             postgresql_where=text("status = 'RUNNING'"),
         ),
         Index(
-            "ix_run_pending_planning", "accepted_at", "id",
+            "ix_run_pending_planning",
+            "accepted_at",
+            "id",
             postgresql_where=text("status = 'PENDING'"),
+        ),
+        Index(
+            "ix_run_project_history",
+            "project_id",
+            text("accepted_at DESC"),
+            text("id DESC"),
         ),
     )
 
@@ -86,5 +96,5 @@ class RunLocation(Base):
     location_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     grid_id: Mapped[UUID | None] = mapped_column(ForeignKey("location_grids.id"))
     external_place_id: Mapped[str | None] = mapped_column(String(255))
-    
+
     grid: Mapped[LocationGrid | None] = relationship(lazy="raise")

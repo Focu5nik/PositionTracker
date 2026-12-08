@@ -3,7 +3,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
-from apps.tracker_contract import RunReceipt
+from apps.tracker_contract import RunReceipt, RunStatus
 
 from ..schemas import Grid
 
@@ -52,3 +52,16 @@ class RunRead(RunReceipt):
     pending_check_count: int
     progress_pct: float
     skipped_location_ids: list[int]
+
+
+class RunHistoryItem(BaseModel):
+    run_id: UUID
+    accepted_at: datetime
+    status: RunStatus
+
+
+class RunHistoryPage(BaseModel):
+    project_id: UUID
+    company_id: int
+    items: list[RunHistoryItem]
+    next_cursor: str | None

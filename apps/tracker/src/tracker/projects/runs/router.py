@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.tracker_contract import (
@@ -18,10 +18,10 @@ from apps.tracker_contract import (
 
 from ...core.auth import ServicePrincipal, require_scope
 from ...core.db import get_db
-from . import service
-from .schemas import RunRead
+from .. import PROJECTS_PATH
+from . import RUNS_PATH, history, service
+from .schemas import RunHistoryPage, RunRead
 
-RUNS_PATH = "/api/v1/runs"
 router = APIRouter(tags=["runs"])
 ReadPrincipal = Annotated[ServicePrincipal, Depends(require_scope(PROJECTS_READ_SCOPE))]
 WritePrincipal = Annotated[ServicePrincipal, Depends(require_scope(RUNS_WRITE_SCOPE))]
@@ -55,6 +55,31 @@ async def start_runs(
         raise HTTPException(
             409, "Idempotency key already used with different catalogs"
         ) from None
+
+
+@router.get(
+    f"{PROJECTS_PATH}/{{project_id}}/runs",
+    responses={404: {"description": "Project not found"}},
+)
+async def list_project_runs(
+    project_id: UUID,
+    principal: ReadPrincipal,
+    session: Session,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    cursor: Annotated[
+        str | None, Query(min_length=1, max_length=256, pattern=r"^[A-Za-z0-9_-]+$")
+    ] = None,
+) -> RunHistoryPage:
+    try:
+        before = history.decode_cursor(cursor) if cursor is not None else None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    page = await history.list_runs(
+        session, principal.tenant_id, project_id, limit, before
+    )
+    if page is None:
+        raise HTTPException(404, "Project not found")
+    return page
 
 
 @router.get(
