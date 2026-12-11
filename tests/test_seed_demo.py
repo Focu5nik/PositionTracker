@@ -38,6 +38,7 @@ def run_seed():
 def test_seed_creates_demo_once_and_preserves_passwords(monkeypatch, demo_passwords):
     output = run_seed()
     tenant = Tenant.objects.get()
+    assert tenant.tracker_enabled
     company = Company.objects.get(tenant=tenant)
     users = get_user_model().objects
     owner = users.get(username="demo-owner")
@@ -68,7 +69,10 @@ def test_seed_creates_demo_once_and_preserves_passwords(monkeypatch, demo_passwo
 
     monkeypatch.delenv("DEMO_OWNER_PASSWORD")
     monkeypatch.delenv("DEMO_VIEWER_PASSWORD")
+    Tenant.objects.filter(pk=tenant.pk).update(tracker_enabled=False)
     assert "already exists" in run_seed()
+    tenant.refresh_from_db()
+    assert not tenant.tracker_enabled
     assert (
         Tenant.objects.count(),
         Company.objects.count(),

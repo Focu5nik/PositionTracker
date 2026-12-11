@@ -117,6 +117,24 @@ Django `catalog.0002_location_listings` переносит старые карт
 
 Tracker `0004` перестраивает пустую схему после `0003`. При наличии проектов или запусков сохраните старую БД и укажите новую БД Tracker для `alembic upgrade head`. `alembic downgrade 0003` применим к пустой схеме v0.7. Ревизии v0.6 сохранены в цепочке. См. [ADR-0013](docs/adr/0013-selected-catalog-runs.md).
 
+## Компании и проекты мониторинга через Django
+
+Войди как `demo-owner` с помощью [примера PowerShell](#чтение-филиалов-из-powershell). `GET /api/v1/companies` возвращает массив доступных по членству компаний с полями `id` и `name`. Проекты выбранной компании доступны на `/api/v1/companies/{company_id}/tracking-projects`. `GET` возвращает список, `POST` создаёт проект и возвращает `201` с адресом проекта в `Location`. Добавь `/{project_id}` к пути, чтобы прочитать проект через `GET` или изменить его через `PATCH`. Выполни команды ниже до выхода из сессии.
+
+```powershell
+$projectsUrl = "$base/api/v1/companies/$companyId/tracking-projects"
+$project = Invoke-RestMethod $projectsUrl -Method Post -WebSession $positionSession `
+    -ContentType 'application/json' -Headers @{ 'X-CSRFToken' = $login.csrfToken } `
+    -Body (@{ catalog_code = 'fake_maps'; keywords = @('coffee'); grid = @{ size = 5; radius_m = 1000 } } | ConvertTo-Json)
+Invoke-RestMethod "$projectsUrl/$($project.id)" -Method Patch -WebSession $positionSession `
+    -ContentType 'application/json' -Headers @{ 'X-CSRFToken' = $login.csrfToken } `
+    -Body (@{ config_version = $project.config_version; keywords = @('coffee', 'espresso') } | ConvertTo-Json)
+```
+
+`owner` и `viewer` читают проекты. `owner` также создаёт, редактирует и запускает замеры. POST и PATCH требуют CSRF. Для дубля проекта POST даёт `409`. PATCH с устаревшей версией даёт `409` с `current_version`.
+
+Перед запуском новой версии монолита примени `python -m apps.monolith.manage migrate`. Миграция `catalog.0003_tenant_tracker_enabled` включает мониторинг существующим tenant. Для новых его можно включить полем `tracker_enabled` в админке Django. Команда `seed_demo` включает флаг при создании Coffee Demo. При выключенном флаге участник компании получает `403` на операции проектов и ручной запуск. Список компаний и филиалы доступны. Откат приложения до предыдущей версии можно сопроводить `python -m apps.monolith.manage migrate catalog 0002`. Он удаляет флаг и его значения. [ADR-0021](docs/adr/0021-django-tracker-projects.md)
+
 ## Проекты мониторинга в Tracker
 
 Маршруты `POST` и `GET /api/v1/projects`, а также `GET` и `PATCH /api/v1/projects/{id}` принимают сервисный токен RS256 с `tenant_id` и `company_id`. Для GET нужен scope `tracker:projects:read`, для POST и PATCH — `tracker:projects:write`. Этот же контекст обязателен для истории, статуса, отчётов и команды запуска. JWT без компании даёт `401`, а `company_id` снаружи JWT даёт `422` в теле POST создания проекта или запуска и в query на этих маршрутах. При обновлении разверни Django и Tracker вместе. [ADR-0020](docs/adr/0020-tracker-company-jwt.md)

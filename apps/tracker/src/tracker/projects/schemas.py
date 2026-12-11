@@ -1,5 +1,4 @@
 from typing import Annotated, NotRequired, TypedDict
-from uuid import UUID
 
 from pydantic import (
     AfterValidator,
@@ -10,7 +9,7 @@ from pydantic import (
     with_config,
 )
 
-from apps.tracker_contract import CatalogCode, CatalogId, require_unique
+from apps.tracker_contract import CatalogCode, CatalogId, ProjectGrid, require_unique
 
 from ..grids.rules import validate_grid_size, validate_radius
 
@@ -35,8 +34,7 @@ Keywords = Annotated[
 ]
 
 
-class Grid(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class Grid(ProjectGrid):
     size: Annotated[int, Field(strict=True), AfterValidator(validate_grid_size)]
     radius_m: Annotated[int, BeforeValidator(validate_radius)]
 
@@ -56,10 +54,3 @@ class ProjectPatch(TypedDict):
     config_version: CatalogId
     keywords: NotRequired[Keywords]
     grid: NotRequired[Grid]
-
-
-class ProjectRead(ProjectCreate):
-    id: UUID
-    tenant_id: CatalogId
-    company_id: CatalogId
-    config_version: CatalogId

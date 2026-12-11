@@ -3,12 +3,12 @@ from uuid import UUID, uuid4
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.tracker_contract import CatalogCode
+from apps.tracker_contract import CatalogCode, ProjectRead
 
 from ..grids.rules import GEOMETRY_VERSION
 from . import repository
 from .models import ProjectConfigVersion, ProjectKeyword, TrackingProject
-from .schemas import Grid, ProjectConfig, ProjectCreate, ProjectPatch, ProjectRead
+from .schemas import Grid, ProjectConfig, ProjectCreate, ProjectPatch
 
 
 class ProjectAlreadyExists(Exception):

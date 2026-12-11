@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from django.db.models import OuterRef, QuerySet, Subquery
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from rest_framework.authentication import BasicAuthentication, SessionAuthentication
 from rest_framework.generics import GenericAPIView, ListAPIView, RetrieveAPIView
 from rest_framework.permissions import IsAuthenticated
@@ -9,7 +11,26 @@ from rest_framework.serializers import CharField, ModelSerializer
 
 from apps.tracker_contract import CatalogCode
 
-from .models import Location, LocationListing, Membership
+from .models import Company, Location, LocationListing, Membership
+from .tracker_access import member_companies
+
+
+class CompanySerializer(ModelSerializer):
+    class Meta:
+        model = Company
+        fields = ("id", "name")
+        read_only_fields = fields
+
+
+@method_decorator(never_cache, name="dispatch")
+class CompanyList(ListAPIView):
+    authentication_classes = (SessionAuthentication,)
+    permission_classes = (IsAuthenticated,)
+    renderer_classes = (JSONRenderer, BrowsableAPIRenderer)
+    serializer_class = CompanySerializer
+
+    def get_queryset(self) -> QuerySet[Company]:
+        return member_companies(self.request.user.pk).order_by("pk")
 
 
 class LocationSerializer(ModelSerializer):

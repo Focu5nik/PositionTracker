@@ -93,7 +93,7 @@ class Command(BaseCommand):
             if not created:
                 raise CommandError(f"Username {VIEWER_USERNAME} is already in use.")
 
-            tenant = Tenant.objects.create(name=DEMO_NAME)
+            tenant = Tenant.objects.create(name=DEMO_NAME, tracker_enabled=True)
             company = Company.objects.create(tenant=tenant, name=DEMO_NAME)
             Membership.objects.create(
                 user=owner, tenant=tenant, role=Membership.Role.OWNER

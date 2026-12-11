@@ -1,0 +1,280 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from uuid import uuid4
+
+import httpx2
+import jwt
+import pytest
+from django.test import Client
+from django.urls import reverse
+
+from apps.monolith.catalog.models import Company, Membership, Tenant
+from apps.tracker_contract import PROJECTS_PATH, PROJECTS_READ_SCOPE
+
+from .test_run_integration import post, signed_in
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def companies(django_user_model, settings, private_key_pem):
+    settings.TRACKER_PRIVATE_KEY = private_key_pem
+    tenant = Tenant.objects.create(name="Tenant", tracker_enabled=True)
+    company = Company.objects.create(tenant=tenant, name="Main")
+    sibling = Company.objects.create(tenant=tenant, name="Sibling")
+    foreign = Company.objects.create(
+        tenant=Tenant.objects.create(name="Foreign"), name="Foreign"
+    )
+    owner = django_user_model.objects.create_user(username="project-owner")
+    viewer = django_user_model.objects.create_user(username="project-viewer")
+    Membership.objects.create(user=owner, tenant=tenant, role=Membership.Role.OWNER)
+    Membership.objects.create(user=viewer, tenant=tenant, role=Membership.Role.VIEWER)
+    return company, sibling, foreign, owner, viewer
+
+
+def project_url(company, project_id=None):
+    if project_id is None:
+        return reverse("company-tracking-projects", args=[company.pk])
+    return reverse("company-tracking-project", args=[company.pk, project_id])
+
+
+def write(browser, method, url, payload, csrf):
+    return browser.generic(
+        method,
+        url,
+        json.dumps(payload),
+        content_type="application/json",
+        headers={"X-CSRFToken": csrf},
+    )
+
+
+def test_company_list_uses_membership_even_when_tracker_is_disabled(companies):
+    company, sibling, foreign, owner, viewer = companies
+    url = reverse("company-list")
+    assert Client().get(url).status_code == 403
+    browser, _ = signed_in(viewer)
+    Tenant.objects.filter(pk=company.tenant_id).update(tracker_enabled=False)
+    response = browser.get(url)
+    assert response.status_code == 200
+    assert response.json() == [
+        {"id": company.pk, "name": company.name},
+        {"id": sibling.pk, "name": sibling.name},
+    ]
+    assert "no-store" in response.headers["Cache-Control"]
+    Membership.objects.filter(user=viewer).delete()
+    assert browser.get(url).json() == []
+
+
+def test_denied_requests_never_call_tracker(companies, monkeypatch, project_payload):
+    company, sibling, foreign, owner, viewer = companies
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Denied request reached Tracker")
+
+    monkeypatch.setattr(httpx2, "Client", unexpected)
+    owner_browser, owner_csrf = signed_in(owner)
+    viewer_browser, viewer_csrf = signed_in(viewer)
+    project_id = uuid4()
+    assert Client().get(project_url(company)).status_code == 403
+    assert owner_browser.get(project_url(foreign, project_id)).status_code == 404
+    assert (
+        owner_browser.get(
+            "/api/v1/companies/9223372036854775808/tracking-projects"
+        ).status_code
+        == 404
+    )
+    assert (
+        write(
+            viewer_browser, "POST", project_url(company), project_payload, viewer_csrf
+        ).status_code
+        == 404
+    )
+    assert (
+        write(
+            viewer_browser,
+            "PATCH",
+            project_url(company, project_id),
+            {"config_version": 1},
+            viewer_csrf,
+        ).status_code
+        == 404
+    )
+    assert (
+        owner_browser.post(
+            project_url(company), project_payload, content_type="application/json"
+        ).status_code
+        == 403
+    )
+
+    Tenant.objects.filter(pk=company.tenant_id).update(tracker_enabled=False)
+    for browser, csrf in ((owner_browser, owner_csrf), (viewer_browser, viewer_csrf)):
+        assert browser.get(project_url(company)).status_code == 403
+        assert browser.get(project_url(company, project_id)).status_code == 403
+        assert (
+            write(
+                browser, "POST", project_url(company), project_payload, csrf
+            ).status_code
+            == 403
+        )
+        assert (
+            write(
+                browser,
+                "PATCH",
+                project_url(company, project_id),
+                {"config_version": 1},
+                csrf,
+            ).status_code
+            == 403
+        )
+        assert (
+            post(browser, company, csrf, {"catalogs": ["fake_maps"]}).status_code == 403
+        )
+        assert (
+            browser.get(reverse("company-locations", args=[company.pk])).status_code
+            == 200
+        )
+        assert browser.get(project_url(foreign)).status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("method", "attempts"), [("GET", 2), ("POST", 1), ("PATCH", 1)]
+)
+def test_only_project_reads_retry_on_timeout(
+    companies, monkeypatch, method, attempts, project_payload
+):
+    company, _, _, owner, _ = companies
+    browser, csrf = signed_in(owner)
+    client_class = httpx2.Client
+    called = []
+
+    def handle(request):
+        called.append(request.method)
+        raise httpx2.ReadTimeout("timeout", request=request)
+
+    monkeypatch.setattr(
+        httpx2,
+        "Client",
+        lambda **kwargs: client_class(transport=httpx2.MockTransport(handle), **kwargs),
+    )
+    path = project_url(company, uuid4() if method == "PATCH" else None)
+    response = (
+        browser.get(path)
+        if method == "GET"
+        else write(browser, method, path, project_payload, csrf)
+    )
+    assert response.status_code == 504
+    assert called == [method] * attempts
+
+
+def test_project_proxy_checks_tokens_and_response_company(
+    companies, monkeypatch, rsa_key
+):
+    company, sibling, _, _, viewer = companies
+    browser, _ = signed_in(viewer)
+    client_class = httpx2.Client
+    project = {
+        "id": str(uuid4()),
+        "tenant_id": company.tenant_id,
+        "company_id": company.pk,
+        "config_version": 1,
+        "catalog_code": "fake_maps",
+        "keywords": ["coffee"],
+        "grid": {"size": 5, "radius_m": 1000},
+    }
+
+    def handle(request):
+        assert request.method == "GET"
+        assert request.url.path == PROJECTS_PATH
+        claims = jwt.decode(
+            request.headers["Authorization"].removeprefix("Bearer "),
+            rsa_key.public_key(),
+            algorithms=["RS256"],
+            audience="positiontracker-tracker",
+        )
+        assert claims["tenant_id"] == company.tenant_id
+        assert claims["company_id"] == company.pk
+        assert claims["scopes"] == [PROJECTS_READ_SCOPE]
+        return httpx2.Response(200, json=[project])
+
+    monkeypatch.setattr(
+        httpx2,
+        "Client",
+        lambda **kwargs: client_class(transport=httpx2.MockTransport(handle), **kwargs),
+    )
+    assert browser.get(project_url(company)).json() == [project]
+    project["company_id"] = sibling.pk
+    assert browser.get(project_url(company)).status_code == 404
+    project["company_id"] = company.pk
+    project["config_version"] = "1"
+    assert browser.get(project_url(company)).status_code == 502
+
+
+@pytest.mark.django_db(transaction=True)
+def test_project_crud_and_concurrent_patch_over_tracker_http(
+    companies, tracker_over_http, settings, project_payload
+):
+    settings.TRACKER_BASE_URL = tracker_over_http
+    company, sibling, _, owner, viewer = companies
+    browser, csrf = signed_in(owner)
+    viewer_browser, _ = signed_in(viewer)
+    collection = project_url(company)
+    assert viewer_browser.get(collection).json() == []
+    assert (
+        write(
+            browser,
+            "POST",
+            collection,
+            project_payload | {"company_id": company.pk},
+            csrf,
+        ).status_code
+        == 422
+    )
+    created = write(browser, "POST", collection, project_payload, csrf)
+    assert created.status_code == 201, created.content
+    first = created.json()
+    detail = project_url(company, first["id"])
+    assert created.headers["Location"] == detail
+    assert first["company_id"] == company.pk
+    assert first["config_version"] == 1
+    assert write(browser, "POST", collection, project_payload, csrf).status_code == 409
+    assert viewer_browser.get(collection).json() == [first]
+    assert viewer_browser.get(detail).json() == first
+    assert viewer_browser.get(project_url(sibling)).json() == []
+    sibling_detail = project_url(sibling, first["id"])
+    assert viewer_browser.get(sibling_detail).status_code == 404
+    assert (
+        write(
+            browser,
+            "PATCH",
+            sibling_detail,
+            {"config_version": 1, "keywords": ["wrong company"]},
+            csrf,
+        ).status_code
+        == 404
+    )
+    assert viewer_browser.get(detail).json() == first
+
+    second_browser, second_csrf = signed_in(owner)
+    barrier = Barrier(2, timeout=10)
+
+    def update(params):
+        client, token, keyword = params
+        barrier.wait()
+        return write(
+            client, "PATCH", detail, {"config_version": 1, "keywords": [keyword]}, token
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        responses = list(
+            executor.map(
+                update,
+                [(browser, csrf, "latte"), (second_browser, second_csrf, "espresso")],
+            )
+        )
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    conflict = next(response for response in responses if response.status_code == 409)
+    assert conflict.json()["current_version"] == 2
+    latest = viewer_browser.get(detail).json()
+    assert latest["config_version"] == 2
+    assert latest["keywords"] in (["latte"], ["espresso"])

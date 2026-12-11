@@ -4,6 +4,7 @@ from django.db.migrations.executor import MigrationExecutor
 
 OLD = [("catalog", "0001_initial")]
 NEW = [("catalog", "0002_location_listings")]
+TRACKER_ENABLED = [("catalog", "0003_tenant_tracker_enabled")]
 
 
 def migrate(target):
@@ -65,4 +66,41 @@ def test_card_migration_round_trip_and_guard():
             == "updated-card"
         )
     finally:
-        migrate(NEW)
+        migrate(TRACKER_ENABLED)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_tracker_entitlement_migration_round_trip():
+    try:
+        old = migrate(NEW)
+        tenants = old.get_model("catalog", "Tenant").objects
+        existing = tenants.create(name="Existing")
+        company = old.get_model("catalog", "Company").objects.create(
+            name="Company", tenant=existing
+        )
+
+        upgraded = migrate(TRACKER_ENABLED)
+        tenants = upgraded.get_model("catalog", "Tenant").objects
+        assert tenants.get(pk=existing.pk).tracker_enabled is True
+        created = tenants.create(name="New")
+        assert created.tracker_enabled is False
+
+        downgraded = migrate(NEW)
+        tenant = downgraded.get_model("catalog", "Tenant")
+        with connection.cursor() as cursor:
+            columns = connection.introspection.get_table_description(
+                cursor, tenant._meta.db_table
+            )
+        assert "tracker_enabled" not in {column.name for column in columns}
+        assert set(tenant.objects.values_list("pk", flat=True)) == {
+            existing.pk,
+            created.pk,
+        }
+        assert (
+            downgraded.get_model("catalog", "Company")
+            .objects.get(pk=company.pk)
+            .tenant_id
+            == existing.pk
+        )
+    finally:
+        migrate(TRACKER_ENABLED)

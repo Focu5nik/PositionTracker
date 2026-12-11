@@ -13,14 +13,14 @@ from fastapi import (
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.tracker_contract import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE
+from apps.tracker_contract import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE, ProjectRead
 
 from ..core.auth import CompanyPrincipal, require_company_scope
 from ..core.db import get_db
 from . import PROJECTS_PATH, service
 from .repository import ProjectNotFound
 from .runs.router import router as runs_router
-from .schemas import ProjectCreate, ProjectPatch, ProjectRead
+from .schemas import ProjectCreate, ProjectPatch
 from .service import ProjectAlreadyExists, ProjectVersionConflict
 
 router = APIRouter(

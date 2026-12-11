@@ -12,12 +12,10 @@ from django.views.decorators.http import require_POST
 from pydantic import ValidationError
 
 from apps.monolith.tracker_client import TrackerResponseError, submit_tracking_runs
-from apps.monolith.tracker_tokens import issue_tracker_token
 from apps.tracker_contract import (
     IDEMPOTENCY_HEADER,
     IDEMPOTENCY_PATTERN,
     MAX_IDEMPOTENCY_LENGTH,
-    MAX_TENANT_ID,
     RUNS_WRITE_SCOPE,
     CatalogCode,
     ManualRunRequest,
@@ -25,7 +23,8 @@ from apps.tracker_contract import (
     RunLocationInput,
 )
 
-from .models import Company, Location, Membership
+from .models import Location
+from .tracker_access import get_tracking_company, issue_company_token
 
 
 @transaction.non_atomic_requests
@@ -33,19 +32,9 @@ from .models import Company, Location, Membership
 @csrf_protect
 @require_POST
 def start_tracking_runs(request: HttpRequest, company_id: int) -> JsonResponse:
-    if not request.user.is_authenticated:
-        return JsonResponse({"detail": "Authentication required."}, status=403)
-    company = (
-        Company.objects.filter(
-            pk=company_id,
-            tenant__membership__user_id=request.user.pk,
-            tenant__membership__role=Membership.Role.OWNER,
-        ).first()
-        if 0 < company_id <= MAX_TENANT_ID
-        else None
-    )
-    if company is None:
-        return JsonResponse({"detail": "Company not found."}, status=404)
+    company = get_tracking_company(request, company_id, write=True)
+    if isinstance(company, JsonResponse):
+        return company
 
     key = request.headers.get(IDEMPOTENCY_HEADER, "")
     if len(key) > MAX_IDEMPOTENCY_LENGTH or not re.fullmatch(IDEMPOTENCY_PATTERN, key):
@@ -112,12 +101,7 @@ def start_tracking_runs(request: HttpRequest, company_id: int) -> JsonResponse:
         )
 
     try:
-        token = issue_tracker_token(
-            tenant_id=company.tenant_id,
-            company_id=company.id,
-            scopes=[RUNS_WRITE_SCOPE],
-            private_key_pem=settings.TRACKER_PRIVATE_KEY,
-        )
+        token = issue_company_token(company, RUNS_WRITE_SCOPE)
     except ValueError:
         return JsonResponse({"detail": "Tracker integration unavailable."}, status=503)
 

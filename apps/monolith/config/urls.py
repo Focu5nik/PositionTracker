@@ -1,9 +1,10 @@
 from django.contrib import admin
 from django.urls import include, path
 
+from apps.monolith.catalog.project_views import tracking_project, tracking_projects
 from apps.monolith.catalog.run_views import start_tracking_runs
 from apps.monolith.catalog.tracker_views import get_tracker_identity
-from apps.monolith.catalog.views import CompanyLocationList, LocationDetail
+from apps.monolith.catalog.views import CompanyList, CompanyLocationList, LocationDetail
 
 from . import health, session_views
 
@@ -15,6 +16,17 @@ urlpatterns = [
     path("api/v1/auth/csrf", session_views.csrf_token, name="auth-csrf"),
     path("api/v1/auth/login", session_views.sign_in, name="auth-login"),
     path("api/v1/auth/logout", session_views.sign_out, name="auth-logout"),
+    path("api/v1/companies", CompanyList.as_view(), name="company-list"),
+    path(
+        "api/v1/companies/<int:company_id>/tracking-projects",
+        tracking_projects,
+        name="company-tracking-projects",
+    ),
+    path(
+        "api/v1/companies/<int:company_id>/tracking-projects/<uuid:project_id>",
+        tracking_project,
+        name="company-tracking-project",
+    ),
     path(
         "api/v1/companies/<int:company_id>/tracking-runs",
         start_tracking_runs,

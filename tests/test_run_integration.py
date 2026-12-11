@@ -30,7 +30,7 @@ from .tracker_process import process, wait_until
 @pytest.fixture
 def owner_branch(django_user_model, settings, private_key_pem):
     settings.TRACKER_PRIVATE_KEY = private_key_pem
-    tenant = Tenant.objects.create(name="Company tenant")
+    tenant = Tenant.objects.create(name="Company tenant", tracker_enabled=True)
     company = Company.objects.create(tenant=tenant, name="Owner company")
     owner = django_user_model.objects.create_user(username="owner")
     Membership.objects.create(user=owner, tenant=tenant, role=Membership.Role.OWNER)

@@ -24,6 +24,7 @@ TRACKER_AUDIENCE = "positiontracker-tracker"
 MONOLITH_SERVICE = "positiontracker-monolith"
 INTERNAL_API_PREFIX = "/internal/v1"
 INTERNAL_RUNS_PATH = f"{INTERNAL_API_PREFIX}/tracking-runs"
+PROJECTS_PATH = "/api/v1/projects"
 WHOAMI_SCOPE = "tracker:whoami"
 PROJECTS_READ_SCOPE = "tracker:projects:read"
 PROJECTS_WRITE_SCOPE = "tracker:projects:write"
@@ -40,6 +41,23 @@ class CatalogCode(StrEnum):
     FAKE_MAPS = "fake_maps"
     FAKE_DIRECTORY = "fake_directory"
     FAKE_CATALOG_3 = "fake_catalog_3"
+
+
+class ProjectGrid(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    size: int
+    radius_m: int
+
+
+class ProjectRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    tenant_id: CatalogId
+    company_id: CatalogId
+    catalog_code: CatalogCode
+    config_version: CatalogId
+    keywords: list[str]
+    grid: ProjectGrid
 
 
 def require_unique[T](values: list[T]) -> list[T]:

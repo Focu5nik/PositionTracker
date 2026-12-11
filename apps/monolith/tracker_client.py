@@ -1,19 +1,60 @@
+from uuid import UUID
+
 import httpx2
+from pydantic import TypeAdapter
 
 from apps.tracker_contract import (
     IDEMPOTENCY_HEADER,
     INTERNAL_API_PREFIX,
     INTERNAL_RUNS_PATH,
     MONOLITH_SERVICE,
+    PROJECTS_PATH,
     WHOAMI_SCOPE,
     Identity,
+    ProjectRead,
     RunBatchReceipt,
     RunCommand,
 )
 
+PROJECT_LIST = TypeAdapter(list[ProjectRead])
+
 
 class TrackerResponseError(Exception):
     pass
+
+
+def request_tracking_projects(
+    base_url: str,
+    *,
+    token: str,
+    method: str,
+    project_id: UUID | None,
+    body: bytes | None,
+) -> ProjectRead | list[ProjectRead]:
+    path = PROJECTS_PATH if project_id is None else f"{PROJECTS_PATH}/{project_id}"
+    url = f"{base_url.rstrip('/')}{path}"
+    headers = {"Authorization": f"Bearer {token}"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    with httpx2.Client(timeout=2.0, follow_redirects=False, trust_env=False) as client:
+        try:
+            response = client.request(method, url, headers=headers, content=body)
+        except httpx2.TimeoutException:
+            if method != "GET":
+                raise
+            response = client.get(url, headers=headers)
+    response.raise_for_status()
+    if response.status_code != (201 if method == "POST" else 200):
+        raise TrackerResponseError("Unexpected Tracker response status")
+    try:
+        if method == "GET" and project_id is None:
+            return PROJECT_LIST.validate_json(response.content, strict=True)
+        project = ProjectRead.model_validate_json(response.content, strict=True)
+    except ValueError:
+        raise TrackerResponseError("Invalid Tracker response") from None
+    if project_id is not None and project.id != project_id:
+        raise TrackerResponseError("Unexpected Tracker project ID")
+    return project
 
 
 def submit_tracking_runs(
