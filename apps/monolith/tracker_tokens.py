@@ -28,19 +28,30 @@ def _load_private_key(pem: str) -> RSAPrivateKey:
     return key
 
 
-def issue_tracker_token(*, tenant_id: int, scopes: list[str], private_key_pem: str) -> str:
+def issue_tracker_token(
+    *,
+    tenant_id: int,
+    scopes: list[str],
+    private_key_pem: str,
+    company_id: int | None = None,
+) -> str:
     if type(tenant_id) is not int or not 0 < tenant_id <= MAX_TENANT_ID:
         raise ValueError("Tracker tenant ID is out of range")
+    claims = {
+        "iss": DEV_ISSUER,
+        "aud": TRACKER_AUDIENCE,
+        "sub": MONOLITH_SERVICE,
+        "exp": int(time()) + 60,
+        "tenant_id": tenant_id,
+        "scopes": scopes,
+    }
+    if company_id is not None:
+        if type(company_id) is not int or not 0 < company_id <= MAX_TENANT_ID:
+            raise ValueError("Tracker company ID is out of range")
+        claims["company_id"] = company_id
 
     return jwt.encode(
-        {
-            "iss": DEV_ISSUER,
-            "aud": TRACKER_AUDIENCE,
-            "sub": MONOLITH_SERVICE,
-            "exp": int(time()) + 60,
-            "tenant_id": tenant_id,
-            "scopes": scopes,
-        },
+        claims,
         _load_private_key(private_key_pem),
         algorithm=SIGNING_ALGORITHM,
     )

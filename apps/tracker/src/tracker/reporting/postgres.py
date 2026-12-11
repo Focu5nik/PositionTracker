@@ -77,8 +77,10 @@ class PostgresReportReader:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def get_run_summary(self, tenant_id: int, run_id: UUID) -> RunSummary | None:
-        run = report_run(tenant_id, run_id)
+    async def get_run_summary(
+        self, tenant_id: int, company_id: int, run_id: UUID
+    ) -> RunSummary | None:
+        run = report_run(tenant_id, company_id, run_id)
         checks = report_checks(run)
         summary = summarize_checks(checks)
         result = await self.session.execute(
@@ -89,15 +91,21 @@ class PostgresReportReader:
         row = result.mappings().one_or_none()
         return None if row is None else RunSummary.model_validate(row)
 
-    async def get_grid(self, tenant_id: int, run_id: UUID) -> RunGridReport | None:
-        run = report_run(tenant_id, run_id)
+    async def get_grid(
+        self, tenant_id: int, company_id: int, run_id: UUID
+    ) -> RunGridReport | None:
+        run = report_run(tenant_id, company_id, run_id)
         keywords = report_keywords(run)
         locations = report_locations(run)
         points = report_points(locations)
         checks = report_checks(run)
-        location_id = locations.c.location_id
+        skipped_location_id = locations.c.location_id
         skipped_locations = (
-            select(func.array_agg(aggregate_order_by(location_id, location_id)))
+            select(
+                func.array_agg(
+                    aggregate_order_by(skipped_location_id, skipped_location_id)
+                )
+            )
             .where(locations.c.grid_id.is_(None))
             .scalar_subquery()
         )
@@ -136,10 +144,10 @@ class PostgresReportReader:
             cells[check["location_id"], check["keyword_id"]].append(
                 GridCell.model_validate(check | {"state": state})
             )
-        for location, grid in grids.items():
+        for location_id, grid in grids.items():
             for keyword in keyword_rows:
                 keyword_id = keyword["keyword_id"]
-                if results := cells.get((location, keyword_id)):
+                if results := cells.get((location_id, keyword_id)):
                     grid.keyword_results.append(
                         KeywordResults(keyword_id=UUID(keyword_id), cells=results)
                     )

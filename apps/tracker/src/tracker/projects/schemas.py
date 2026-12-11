@@ -48,7 +48,6 @@ class ProjectConfig(BaseModel):
 
 
 class ProjectCreate(ProjectConfig):
-    company_id: CatalogId
     catalog_code: CatalogCode
 
 
@@ -62,4 +61,5 @@ class ProjectPatch(TypedDict):
 class ProjectRead(ProjectCreate):
     id: UUID
     tenant_id: CatalogId
+    company_id: CatalogId
     config_version: CatalogId

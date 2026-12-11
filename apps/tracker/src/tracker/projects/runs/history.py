@@ -34,6 +34,7 @@ def decode_cursor(cursor: str) -> HistoryPosition:
 async def list_runs(
     session: AsyncSession,
     tenant_id: int,
+    company_id: int,
     project_id: UUID,
     limit: int,
     before: HistoryPosition | None,
@@ -56,7 +57,11 @@ async def list_runs(
         )
         .select_from(TrackingProject)
         .outerjoin(runs, true())
-        .where(TrackingProject.id == project_id, TrackingProject.tenant_id == tenant_id)
+        .where(
+            TrackingProject.id == project_id,
+            TrackingProject.tenant_id == tenant_id,
+            TrackingProject.company_id == company_id,
+        )
         .order_by(runs.c.accepted_at.desc(), runs.c.run_id.desc())
     )
     rows = result.mappings().all()

@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.tracker_contract import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE
 
-from ..core.auth import ServicePrincipal, require_scope
+from ..core.auth import CompanyPrincipal, require_company_scope
 from ..core.db import get_db
 from . import PROJECTS_PATH, service
 from .repository import ProjectNotFound
@@ -32,9 +32,11 @@ router = APIRouter(
         503: {"description": "Database unavailable"},
     },
 )
-ReadPrincipal = Annotated[ServicePrincipal, Depends(require_scope(PROJECTS_READ_SCOPE))]
+ReadPrincipal = Annotated[
+    CompanyPrincipal, Depends(require_company_scope(PROJECTS_READ_SCOPE))
+]
 WritePrincipal = Annotated[
-    ServicePrincipal, Depends(require_scope(PROJECTS_WRITE_SCOPE))
+    CompanyPrincipal, Depends(require_company_scope(PROJECTS_WRITE_SCOPE))
 ]
 Session = Annotated[AsyncSession, Depends(get_db)]
 
@@ -47,7 +49,9 @@ async def create_project(
     response: Response,
 ) -> ProjectRead:
     try:
-        project = await service.create_project(session, principal.tenant_id, data)
+        project = await service.create_project(
+            session, principal.tenant_id, principal.company_id, data
+        )
     except ProjectAlreadyExists:
         raise HTTPException(
             409, "A project already exists for this company and catalog"
@@ -60,14 +64,18 @@ async def create_project(
 async def list_projects(
     principal: ReadPrincipal, session: Session
 ) -> list[ProjectRead]:
-    return await service.list_projects(session, principal.tenant_id)
+    return await service.list_projects(
+        session, principal.tenant_id, principal.company_id
+    )
 
 
 @router.get("/{project_id}", responses={404: {"description": "Project not found"}})
 async def read_project(
     project_id: UUID, principal: ReadPrincipal, session: Session
 ) -> ProjectRead:
-    return await service.read_project(session, principal.tenant_id, project_id)
+    return await service.read_project(
+        session, principal.tenant_id, principal.company_id, project_id
+    )
 
 
 @router.patch(
@@ -83,7 +91,9 @@ async def update_project(
     principal: WritePrincipal,
     session: Session,
 ) -> ProjectRead:
-    return await service.update_project(session, principal.tenant_id, project_id, patch)
+    return await service.update_project(
+        session, principal.tenant_id, principal.company_id, project_id, patch
+    )
 
 
 async def project_not_found(request: Request, exc: Exception) -> JSONResponse:

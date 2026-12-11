@@ -56,7 +56,7 @@ def project_response(project: TrackingProject, config: ProjectConfig) -> Project
 
 
 async def create_project(
-    session: AsyncSession, tenant_id: int, data: ProjectCreate
+    session: AsyncSession, tenant_id: int, company_id: int, data: ProjectCreate
 ) -> ProjectRead:
     async with session.begin():
         project = await session.scalar(
@@ -64,7 +64,7 @@ async def create_project(
             .values(
                 id=uuid4(),
                 tenant_id=tenant_id,
-                company_id=data.company_id,
+                company_id=company_id,
                 catalog_code=data.catalog_code,
                 config_version=1,
             )
@@ -78,18 +78,20 @@ async def create_project(
 
 
 async def read_project(
-    session: AsyncSession, tenant_id: int, project_id: UUID
+    session: AsyncSession, tenant_id: int, company_id: int, project_id: UUID
 ) -> ProjectRead:
     async with session.begin():
         project = await repository.get_project_with_current_config(
-            session, tenant_id, project_id
+            session, tenant_id, company_id, project_id
         )
         return project_response(project, snapshot_config(project.current_config))
 
 
-async def list_projects(session: AsyncSession, tenant_id: int) -> list[ProjectRead]:
+async def list_projects(
+    session: AsyncSession, tenant_id: int, company_id: int
+) -> list[ProjectRead]:
     async with session.begin():
-        projects = await repository.list_projects(session, tenant_id)
+        projects = await repository.list_projects(session, tenant_id, company_id)
         return [
             project_response(project, snapshot_config(project.current_config))
             for project in projects
@@ -97,10 +99,16 @@ async def list_projects(session: AsyncSession, tenant_id: int) -> list[ProjectRe
 
 
 async def update_project(
-    session: AsyncSession, tenant_id: int, project_id: UUID, patch: ProjectPatch
+    session: AsyncSession,
+    tenant_id: int,
+    company_id: int,
+    project_id: UUID,
+    patch: ProjectPatch,
 ) -> ProjectRead:
     async with session.begin():
-        project = await repository.lock_project(session, tenant_id, project_id)
+        project = await repository.lock_project(
+            session, tenant_id, company_id, project_id
+        )
         if patch["config_version"] != project.config_version:
             raise ProjectVersionConflict(project.config_version)
 

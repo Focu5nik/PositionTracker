@@ -28,7 +28,12 @@ from apps.tracker.src.tracker.jobs.planning import poller
 from apps.tracker.src.tracker.projects.runs.finalization import finalize_one
 from apps.tracker.src.tracker.projects.runs.policy import QueueClass
 from apps.tracker.src.tracker.providers.fake import FakeProvider
-from apps.tracker_contract import PROJECTS_READ_SCOPE, RUNS_WRITE_SCOPE, CatalogCode
+from apps.tracker_contract import (
+    PROJECTS_READ_SCOPE,
+    PROJECTS_WRITE_SCOPE,
+    RUNS_WRITE_SCOPE,
+    CatalogCode,
+)
 
 from .test_tracker_execution import RecordingProvider, get_check, persisted_check
 from .test_tracker_projects import authorization, post_project
@@ -1100,10 +1105,9 @@ def test_small_run_finishes_while_same_catalog_bulk_keeps_running(
     )
     post_project(
         database_client,
-        project_headers,
+        authorization(private_key_pem, PROJECTS_WRITE_SCOPE, company_id=43),
         project_payload
         | {
-            "company_id": 43,
             "keywords": ["coffee"],
             "grid": {"size": 3, "radius_m": 1000},
         },
@@ -1114,8 +1118,10 @@ def test_small_run_finishes_while_same_catalog_bulk_keeps_running(
         location | {"location_id": number} for number in range(101, 109)
     ]
 
-    def start(data, key):
-        headers = authorization(private_key_pem, RUNS_WRITE_SCOPE)
+    def start(data, key, company_id=42):
+        headers = authorization(
+            private_key_pem, RUNS_WRITE_SCOPE, company_id=company_id
+        )
         response = submit(database_client, headers, data, key)
         assert response.status_code == 202, response.text
         return response.json()["runs"][0]
@@ -1123,8 +1129,10 @@ def test_small_run_finishes_while_same_catalog_bulk_keeps_running(
     large = start(payload, "bulk")
     assert run_async(plan(large["run_id"]))[0].check_count == 10000
 
-    def checks(receipt):
-        headers = authorization(private_key_pem, PROJECTS_READ_SCOPE)
+    def checks(receipt, company_id=42):
+        headers = authorization(
+            private_key_pem, PROJECTS_READ_SCOPE, company_id=company_id
+        )
         return get_run(database_client, headers, receipt)
 
     try:
@@ -1178,20 +1186,15 @@ def test_small_run_finishes_while_same_catalog_bulk_keeps_running(
                 timeout=45,
             )
             large_before = checks(large)["succeeded_check_count"]
-            small = start(
-                payload
-                | {
-                    "company_id": 43,
-                    "locations": [location],
-                },
-                "small",
-            )
+            small = start(payload | {"locations": [location]}, "small", company_id=43)
             assert run_async(plan(small["run_id"]))[0].check_count == 9
             wait_until(
-                lambda: checks(small)["status"] == "COMPLETED", *children, timeout=45
+                lambda: checks(small, company_id=43)["status"] == "COMPLETED",
+                *children,
+                timeout=45,
             )
             large_after = checks(large)
-            assert checks(small)["succeeded_check_count"] == 9
+            assert checks(small, company_id=43)["succeeded_check_count"] == 9
             assert large_after["status"] == "RUNNING"
             assert large_before < large_after["succeeded_check_count"] < 10000
     finally:

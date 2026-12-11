@@ -94,7 +94,6 @@ def validate_timestamp(value: object) -> object:
 
 class RunCommand(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    company_id: CatalogId
     scheduled_at: Annotated[AwareDatetime, BeforeValidator(validate_timestamp)]
     catalogs: Catalogs
     locations: Annotated[list[RunLocationInput], Field(min_length=1)]

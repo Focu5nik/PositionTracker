@@ -48,7 +48,6 @@ def projects(database_client, project_headers, project_payload):
 def command(catalogs=None):
     catalogs = CATALOGS if catalogs is None else catalogs
     return {
-        "company_id": 42,
         "scheduled_at": "2026-11-26T06:00:00Z",
         "catalogs": catalogs,
         "locations": [
@@ -446,24 +445,40 @@ def test_grid_insert_race_reuses_complete_cells(schema):
     assert counts(schema)[1:3] == (1, 49)
 
 
-def test_missing_project_and_tenant_isolation(
-    database_client, project_headers, project_payload, headers, schema, private_key_pem
+@pytest.mark.parametrize(("other_tenant", "other_company"), [(2, 42), (1, 43)])
+def test_missing_project_and_owner_isolation(
+    database_client,
+    project_headers,
+    project_payload,
+    headers,
+    schema,
+    private_key_pem,
+    other_tenant,
+    other_company,
 ):
-    post_project(database_client, project_headers, project_payload)
+    project_path, _ = post_project(database_client, project_headers, project_payload)
     assert submit(database_client, headers, command()).status_code == 404
     assert counts(schema) == (0, 0, 0, 0)
     single = submit(database_client, headers, command(["fake_maps"])).json()["runs"][0]
     run_async(plan(single["run_id"]))
     other = authorization(
-        private_key_pem, RUNS_WRITE_SCOPE, PROJECTS_READ_SCOPE, tenant_id=2
+        private_key_pem,
+        RUNS_WRITE_SCOPE,
+        PROJECTS_READ_SCOPE,
+        tenant_id=other_tenant,
+        company_id=other_company,
     )
     assert submit(database_client, other, command(["fake_maps"])).status_code == 404
-    assert (
-        database_client.get(
-            f"{RUNS_PATH}/{single['run_id']}", headers=other
-        ).status_code
-        == 404
-    )
+    run_path = f"{RUNS_PATH}/{single['run_id']}"
+    assert get_run(database_client, headers, single)["config"]["company_id"] == 42
+    for path in (
+        f"{project_path}/runs",
+        run_path,
+        f"{run_path}/summary",
+        f"{run_path}/grid",
+    ):
+        assert database_client.get(path, headers=headers).status_code == 200
+        assert database_client.get(path, headers=other).status_code == 404
 
 
 def test_abort_third_catalog_is_atomic_and_single_calls_are_independent(
@@ -510,6 +525,8 @@ def test_abort_third_catalog_is_atomic_and_single_calls_are_independent(
         {"scheduled_at": "2026-11-26T06:00:00"},
         {"scheduled_at": 100},
         {"tenant_id": 1},
+        {"company_id": 42},
+        {"company_id": 43},
     ],
 )
 def test_invalid_run_command(validation_client, headers, change):

@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.tracker_contract import PROJECTS_READ_SCOPE
 
-from ..core.auth import ServicePrincipal, require_scope
+from ..core.auth import CompanyPrincipal, require_company_scope
 from ..core.db import get_db
 from ..projects.runs import RUNS_PATH
 from .postgres import PostgresReportReader
@@ -23,7 +23,9 @@ router = APIRouter(
         503: {"description": "Database unavailable"},
     },
 )
-ReadPrincipal = Annotated[ServicePrincipal, Depends(require_scope(PROJECTS_READ_SCOPE))]
+ReadPrincipal = Annotated[
+    CompanyPrincipal, Depends(require_company_scope(PROJECTS_READ_SCOPE))
+]
 
 
 def get_report_reader(
@@ -39,7 +41,9 @@ Reader = Annotated[ReportReader, Depends(get_report_reader)]
 async def read_run_summary(
     run_id: UUID, principal: ReadPrincipal, reader: Reader
 ) -> RunSummary:
-    summary = await reader.get_run_summary(principal.tenant_id, run_id)
+    summary = await reader.get_run_summary(
+        principal.tenant_id, principal.company_id, run_id
+    )
     if summary is None:
         raise HTTPException(404, "Run not found")
     return summary
@@ -49,7 +53,7 @@ async def read_run_summary(
 async def read_run_grid(
     run_id: UUID, principal: ReadPrincipal, reader: Reader
 ) -> RunGridReport:
-    grid = await reader.get_grid(principal.tenant_id, run_id)
+    grid = await reader.get_grid(principal.tenant_id, principal.company_id, run_id)
     if grid is None:
         raise HTTPException(404, "Run not found")
     return grid

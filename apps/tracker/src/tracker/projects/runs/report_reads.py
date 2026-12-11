@@ -6,7 +6,7 @@ from ..models import ProjectKeyword, TrackingProject
 from .models import RunLocation, TrackingRun
 
 
-def report_run(tenant_id: int, run_id: UUID) -> CTE:
+def report_run(tenant_id: int, company_id: int, run_id: UUID) -> CTE:
     return (
         select(
             TrackingRun.id.label("run_id"),
@@ -16,7 +16,11 @@ def report_run(tenant_id: int, run_id: UUID) -> CTE:
             TrackingProject.catalog_code,
         )
         .join(TrackingProject, TrackingProject.id == TrackingRun.project_id)
-        .where(TrackingProject.tenant_id == tenant_id, TrackingRun.id == run_id)
+        .where(
+            TrackingProject.tenant_id == tenant_id,
+            TrackingProject.company_id == company_id,
+            TrackingRun.id == run_id,
+        )
         .cte("report_run")
     )
 

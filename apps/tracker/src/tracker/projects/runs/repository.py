@@ -54,13 +54,12 @@ async def find_by_key(
 
 
 async def find_run(
-    session: AsyncSession, tenant_id: int, run_id: UUID
-) -> tuple[TrackingRun, int, str, int, int, int] | None:
+    session: AsyncSession, tenant_id: int, company_id: int, run_id: UUID
+) -> tuple[TrackingRun, str, int, int, int] | None:
     progress = check_progress(TrackingRun.id).lateral("check_progress")
     result = await session.execute(
         select(
             TrackingRun,
-            TrackingProject.company_id,
             TrackingProject.catalog_code,
             progress.c.total,
             progress.c.succeeded,
@@ -70,7 +69,11 @@ async def find_run(
         .join(TrackingRun.config)
         .join(TrackingProject, TrackingProject.id == TrackingRun.project_id)
         .join(progress, true())
-        .where(TrackingProject.tenant_id == tenant_id, TrackingRun.id == run_id)
+        .where(
+            TrackingProject.tenant_id == tenant_id,
+            TrackingProject.company_id == company_id,
+            TrackingRun.id == run_id,
+        )
         .options(
             contains_eager(TrackingRun.config).selectinload(
                 ProjectConfigVersion.keywords
@@ -81,8 +84,8 @@ async def find_run(
     row = result.one_or_none()
     if row is None:
         return None
-    run, company_id, catalog_code, total, succeeded, failed = row
-    return run, company_id, catalog_code, total, succeeded, failed
+    run, catalog_code, total, succeeded, failed = row
+    return run, catalog_code, total, succeeded, failed
 
 
 @dataclass(frozen=True)

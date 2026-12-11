@@ -106,7 +106,11 @@ def tracker_over_http(schema, public_key_pem):
         )
         try:
             deadline = time.monotonic() + 8
-            while not server.started and not started.done() and time.monotonic() < deadline:
+            while (
+                not server.started
+                and not started.done()
+                and time.monotonic() < deadline
+            ):
                 time.sleep(0.02)
             assert server.started
             yield f"http://127.0.0.1:{listener.getsockname()[1]}"
@@ -127,7 +131,6 @@ def project_headers(private_key_pem):
 @pytest.fixture
 def project_payload():
     return {
-        "company_id": 42,
         "catalog_code": "fake_maps",
         "keywords": [" pizza  near me ", "coffee"],
         "grid": {"size": 5, "radius_m": 1000},

@@ -1,3 +1,4 @@
+import json
 from uuid import uuid4
 
 import httpx2
@@ -79,6 +80,7 @@ def test_retry_posts_exact_command_and_never_logs_secrets(
             audience="positiontracker-tracker",
         )
         assert claims["tenant_id"] == company.tenant_id
+        assert claims["company_id"] == company.id
         assert claims["scopes"] == [RUNS_WRITE_SCOPE]
         assert request.url.path == INTERNAL_RUNS_PATH
         return httpx2.Response(
@@ -112,6 +114,7 @@ def test_retry_posts_exact_command_and_never_logs_secrets(
     assert calls == [(header, body), (header, body)]
     assert header["Idempotency-Key"] == "x" * 128
     assert header["Authorization"] not in caplog.text
+    assert "company_id" not in json.loads(body)
     assert b'"latitude":"90.000000"' in body
     assert b'"longitude":"-180.000000"' in body
     assert b'"fake_maps":"map-1"' in body
@@ -189,10 +192,16 @@ def test_browser_to_tracker_to_planner(
     company = Company.objects.get()
     owner = Membership.objects.get(role="owner").user
     write = authorization(
-        private_key_pem, "tracker:projects:write", tenant_id=company.tenant_id
+        private_key_pem,
+        "tracker:projects:write",
+        tenant_id=company.tenant_id,
+        company_id=company.id,
     )
     read = authorization(
-        private_key_pem, PROJECTS_READ_SCOPE, tenant_id=company.tenant_id
+        private_key_pem,
+        PROJECTS_READ_SCOPE,
+        tenant_id=company.tenant_id,
+        company_id=company.id,
     )
 
     with httpx2.Client(base_url=tracker_over_http, trust_env=False) as tracker:
@@ -201,7 +210,6 @@ def test_browser_to_tracker_to_planner(
                 tracker,
                 write,
                 {
-                    "company_id": company.pk,
                     "catalog_code": catalog,
                     "keywords": ["coffee", "espresso"],
                     "grid": {"size": 5, "radius_m": 1000},
@@ -214,7 +222,9 @@ def test_browser_to_tracker_to_planner(
 
         runs = response.json()["runs"]
         assert [run["catalog_code"] for run in runs] == sorted(CATALOGS)
-        with process("tracker.jobs.planning.poller", tmp_path / "planner.log") as planner:
+        with process(
+            "tracker.jobs.planning.poller", tmp_path / "planner.log"
+        ) as planner:
             wait_until(lambda: counts(schema)[-1] == 450, planner)
         for run in runs:
             report = get_run(tracker, read, run)

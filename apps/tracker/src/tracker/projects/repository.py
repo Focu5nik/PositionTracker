@@ -16,11 +16,15 @@ class ProjectNotFound(Exception):
 
 
 async def get_project_with_current_config(
-    session: AsyncSession, tenant_id: int, project_id: UUID
+    session: AsyncSession, tenant_id: int, company_id: int, project_id: UUID
 ) -> TrackingProject:
     query = (
         select(TrackingProject)
-        .where(TrackingProject.tenant_id == tenant_id, TrackingProject.id == project_id)
+        .where(
+            TrackingProject.tenant_id == tenant_id,
+            TrackingProject.company_id == company_id,
+            TrackingProject.id == project_id,
+        )
         .options(CURRENT_CONFIG)
     )
     project = (await session.scalars(query)).one_or_none()
@@ -30,11 +34,15 @@ async def get_project_with_current_config(
 
 
 async def lock_project(
-    session: AsyncSession, tenant_id: int, project_id: UUID
+    session: AsyncSession, tenant_id: int, company_id: int, project_id: UUID
 ) -> TrackingProject:
     query = (
         select(TrackingProject)
-        .where(TrackingProject.tenant_id == tenant_id, TrackingProject.id == project_id)
+        .where(
+            TrackingProject.tenant_id == tenant_id,
+            TrackingProject.company_id == company_id,
+            TrackingProject.id == project_id,
+        )
         .with_for_update()
     )
     project = (await session.scalars(query)).one_or_none()
@@ -71,11 +79,16 @@ async def get_version(
     return (await session.scalars(query)).one()
 
 
-async def list_projects(session: AsyncSession, tenant_id: int) -> list[TrackingProject]:
+async def list_projects(
+    session: AsyncSession, tenant_id: int, company_id: int
+) -> list[TrackingProject]:
     return list(
         await session.scalars(
             select(TrackingProject)
-            .where(TrackingProject.tenant_id == tenant_id)
+            .where(
+                TrackingProject.tenant_id == tenant_id,
+                TrackingProject.company_id == company_id,
+            )
             .options(CURRENT_CONFIG)
             .order_by(TrackingProject.id)
         )

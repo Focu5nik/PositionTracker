@@ -84,7 +84,7 @@ def start_tracking_runs(request: HttpRequest, company_id: int) -> JsonResponse:
         selected = listings.setdefault(location_id, {})
         if code is not None:
             selected[CatalogCode(code)] = place_id
-            
+
     if not coordinates or (
         data.location_ids is not None and len(coordinates) != len(data.location_ids)
     ):
@@ -94,7 +94,6 @@ def start_tracking_runs(request: HttpRequest, company_id: int) -> JsonResponse:
 
     try:
         command = RunCommand(
-            company_id=company.id,
             scheduled_at=datetime.now(UTC),
             catalogs=data.catalogs,
             locations=[
@@ -115,6 +114,7 @@ def start_tracking_runs(request: HttpRequest, company_id: int) -> JsonResponse:
     try:
         token = issue_tracker_token(
             tenant_id=company.tenant_id,
+            company_id=company.id,
             scopes=[RUNS_WRITE_SCOPE],
             private_key_pem=settings.TRACKER_PRIVATE_KEY,
         )

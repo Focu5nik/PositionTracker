@@ -36,16 +36,16 @@ def receipt(run: TrackingRun, catalog: str, version: int) -> RunReceipt:
 
 
 async def start_runs(
-    session: AsyncSession, tenant_id: int, command: RunCommand, key: str
+    session: AsyncSession,
+    tenant_id: int,
+    company_id: int,
+    command: RunCommand,
+    key: str,
 ) -> RunBatchReceipt:
     catalogs = sorted(command.catalogs)
     async with session.begin():
-        locked = await projects.lock_company_projects(
-            session, tenant_id, command.company_id
-        )
-        existing = await repository.find_by_key(
-            session, tenant_id, command.company_id, key
-        )
+        locked = await projects.lock_company_projects(session, tenant_id, company_id)
+        existing = await repository.find_by_key(session, tenant_id, company_id, key)
         if existing:
             if [catalog for _, catalog, _ in existing] != catalogs:
                 raise RunKeyConflict
@@ -62,7 +62,7 @@ async def start_runs(
             )
             for code in catalogs
         }
-        bindings = grid_bindings(tenant_id, command, configs)
+        bindings = grid_bindings(tenant_id, company_id, command, configs)
         # A common lock order also applies when the same grids appear under different catalogs.
         grid_ids = {
             grid: await ensure_grid(session, grid)
@@ -97,6 +97,7 @@ async def start_runs(
 
 def grid_bindings(
     tenant_id: int,
+    company_id: int,
     command: RunCommand,
     configs: dict[CatalogCode, ProjectConfigVersion],
 ) -> dict[tuple[CatalogCode, int], GridKey]:
@@ -104,7 +105,7 @@ def grid_bindings(
     return {
         (code, location.location_id): GridKey(
             tenant_id,
-            command.company_id,
+            company_id,
             location.location_id,
             int(Decimal(location.latitude) * 1_000_000),
             int(Decimal(location.longitude) * 1_000_000),
@@ -119,13 +120,13 @@ def grid_bindings(
 
 
 async def read_run(
-    session: AsyncSession, tenant_id: int, run_id: UUID
+    session: AsyncSession, tenant_id: int, company_id: int, run_id: UUID
 ) -> RunRead | None:
     async with session.begin():
-        found = await repository.find_run(session, tenant_id, run_id)
+        found = await repository.find_run(session, tenant_id, company_id, run_id)
         if found is None:
             return None
-        run, company_id, catalog_code, total, succeeded, failed = found
+        run, catalog_code, total, succeeded, failed = found
         config = run.config
         terminal = succeeded + failed
         pending = total - terminal

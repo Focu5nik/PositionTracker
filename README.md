@@ -119,7 +119,7 @@ Tracker `0004` перестраивает пустую схему после `00
 
 ## Проекты мониторинга в Tracker
 
-Маршруты `POST` и `GET /api/v1/projects`, а также `GET` и `PATCH /api/v1/projects/{id}` принимают сервисный токен RS256. Для GET нужен scope `tracker:projects:read`, для POST и PATCH — `tracker:projects:write`.
+Маршруты `POST` и `GET /api/v1/projects`, а также `GET` и `PATCH /api/v1/projects/{id}` принимают сервисный токен RS256 с `tenant_id` и `company_id`. Для GET нужен scope `tracker:projects:read`, для POST и PATCH — `tracker:projects:write`. Этот же контекст обязателен для истории, статуса, отчётов и команды запуска. JWT без компании даёт `401`, а `company_id` снаружи JWT даёт `422` в теле POST создания проекта или запуска и в query на этих маршрутах. При обновлении разверни Django и Tracker вместе. [ADR-0020](docs/adr/0020-tracker-company-jwt.md)
 
 Проект уникален по tenant, компании и коду каталога. Повторная попытка создать проект с тем же ключом даёт `409`. Проект создаётся с `config_version: 1`. Он принимает от 1 до 50 фраз длиной до 200 символов после нормализации пробелов. Регистр сохраняется. Поддерживаются сетки 3×3, 5×5 и 7×7 и радиусы 100, 200, 500, 1000, 2000 и 10000 м.
 
@@ -145,6 +145,7 @@ owner = Membership.objects.get(user__username="demo-owner", role="owner")
 company = owner.tenant.company_set.get(name="Coffee Demo")
 token = issue_tracker_token(
     tenant_id=owner.tenant_id,
+    company_id=company.pk,
     scopes=[PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE],
     private_key_pem=os.environ["TRACKER_PRIVATE_KEY"],
 )
@@ -157,7 +158,6 @@ with httpx2.Client(
 ) as client:
     for code in CatalogCode:
         response = client.post(path, json={
-            "company_id": company.pk,
             "catalog_code": code,
             "keywords": ["кофейня рядом", "кофе с собой"],
             "grid": {"size": 5, "radius_m": 2000},
@@ -198,11 +198,10 @@ $result.runs
 
 `catalogs` принимает от одного до трёх уникальных кодов. Без `location_ids` Django выбирает все активные филиалы. Явный список должен содержать активные филиалы этой компании. Ключ содержит 1–128 символов из `A–Z`, `a–z`, `0–9`, `.`, `_`, `~`, `-`.
 
-Django передаёт исходный ключ в `POST /internal/v1/tracking-runs` со scope `tracker:runs:write`. Пример внутренней команды:
+Django передаёт исходный ключ в `POST /internal/v1/tracking-runs` и подписывает JWT со scope `tracker:runs:write` для tenant и компании из проверенного пути. Пример тела команды:
 
 ```json
 {
-  "company_id": 42,
   "scheduled_at": "2026-11-26T06:00:00Z",
   "catalogs": ["fake_maps"],
   "locations": [
