@@ -12,6 +12,7 @@ from apps.tracker_contract import (
     RunReceipt,
     RunStatus,
 )
+from apps.tracker_read_contract import RunConfig, RunKeyword, RunLocationRead, RunRead
 
 from ...grids.service import GridKey, ensure_grid
 from .. import repository as projects
@@ -19,7 +20,6 @@ from ..models import ProjectConfigVersion
 from ..schemas import Grid
 from . import repository
 from .models import RunLocation, TrackingRun
-from .schemas import RunConfig, RunKeyword, RunLocationRead, RunRead
 
 
 class RunKeyConflict(Exception):

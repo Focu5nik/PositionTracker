@@ -5,13 +5,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.tracker_contract import PROJECTS_READ_SCOPE
+from apps.tracker_read_contract import RUNS_PATH, RunGridReport, RunSummary
 
 from ..core.auth import CompanyPrincipal, require_company_scope
 from ..core.db import get_db
-from ..projects.runs import RUNS_PATH
 from .postgres import PostgresReportReader
 from .reader import ReportReader
-from .schemas import RunGridReport, RunSummary
 
 router = APIRouter(
     prefix=RUNS_PATH,

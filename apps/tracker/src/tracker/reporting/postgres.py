@@ -5,10 +5,7 @@ from sqlalchemy import CTE, SQLColumnExpression, func, literal, select, true
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..grids.report_reads import report_points
-from ..jobs.report_reads import report_checks
-from ..projects.runs.report_reads import report_keywords, report_locations, report_run
-from .schemas import (
+from apps.tracker_read_contract import (
     GridCell,
     GridPoint,
     KeywordResults,
@@ -16,6 +13,10 @@ from .schemas import (
     RunGridReport,
     RunSummary,
 )
+
+from ..grids.report_reads import report_points
+from ..jobs.report_reads import report_checks
+from ..projects.runs.report_reads import report_keywords, report_locations, report_run
 
 
 def summarize_checks(checks: CTE) -> CTE:

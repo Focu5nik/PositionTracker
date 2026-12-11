@@ -28,5 +28,12 @@ class FaultingProvider(FakeProvider):
         return super().search(request)
 
 
+class AvailableQuota:
+    def wait_seconds(self, catalog, queue_class):
+        return 0.0
+
+
 delivery_worker.FakeProvider = FaultingProvider
+if os.environ.get("POSITIONTRACKER_TEST_WORKER_FAULT") == "temporary":
+    delivery_worker.worker_quota = AvailableQuota
 app.conf.worker_lost_wait = 0.5

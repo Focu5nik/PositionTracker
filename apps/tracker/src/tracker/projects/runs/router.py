@@ -15,12 +15,12 @@ from apps.tracker_contract import (
     RunBatchReceipt,
     RunCommand,
 )
+from apps.tracker_read_contract import CompanyRunHistoryPage, RunHistoryPage, RunRead
 
 from ...core.auth import CompanyPrincipal, require_company_scope
 from ...core.db import get_db
 from .. import PROJECTS_PATH
 from . import RUNS_PATH, history, service
-from .schemas import RunHistoryPage, RunRead
 
 router = APIRouter(tags=["runs"])
 
@@ -41,6 +41,26 @@ IdempotencyKey = Annotated[
         max_length=MAX_IDEMPOTENCY_LENGTH,
         pattern=f"^{IDEMPOTENCY_PATTERN}$",
     ),
+]
+HistoryLimit = Annotated[int, Query(ge=1, le=100)]
+HistoryCursor = Annotated[
+    str | None, Query(min_length=1, max_length=256, pattern=r"^[A-Za-z0-9_-]+$")
+]
+
+
+def decode_history_position(
+    cursor: HistoryCursor = None,
+) -> history.HistoryPosition | None:
+    if cursor is None:
+        return None
+    try:
+        return history.decode_cursor(cursor)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+HistoryBefore = Annotated[
+    history.HistoryPosition | None, Depends(decode_history_position)
 ]
 
 
@@ -66,6 +86,18 @@ async def start_runs(
         ) from None
 
 
+@router.get(RUNS_PATH)
+async def list_company_runs(
+    principal: ReadPrincipal,
+    session: Session,
+    before: HistoryBefore,
+    limit: HistoryLimit = 20,
+) -> CompanyRunHistoryPage:
+    return await history.list_company_runs(
+        session, principal.tenant_id, principal.company_id, limit, before
+    )
+
+
 @router.get(
     f"{PROJECTS_PATH}/{{project_id}}/runs",
     responses={404: {"description": "Project not found"}},
@@ -74,15 +106,9 @@ async def list_project_runs(
     project_id: UUID,
     principal: ReadPrincipal,
     session: Session,
-    limit: Annotated[int, Query(ge=1, le=100)] = 20,
-    cursor: Annotated[
-        str | None, Query(min_length=1, max_length=256, pattern=r"^[A-Za-z0-9_-]+$")
-    ] = None,
+    before: HistoryBefore,
+    limit: HistoryLimit = 20,
 ) -> RunHistoryPage:
-    try:
-        before = history.decode_cursor(cursor) if cursor is not None else None
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from None
     page = await history.list_runs(
         session, principal.tenant_id, principal.company_id, project_id, limit, before
     )

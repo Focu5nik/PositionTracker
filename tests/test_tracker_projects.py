@@ -104,6 +104,7 @@ def test_project_scope(validation_client, private_key_pem, payload):
         ("PATCH", f"{PROJECTS_PATH}/{uuid4()}", PROJECTS_WRITE_SCOPE),
         ("POST", INTERNAL_RUNS_PATH, RUNS_WRITE_SCOPE),
         ("GET", f"{PROJECTS_PATH}/{uuid4()}/runs", PROJECTS_READ_SCOPE),
+        ("GET", RUNS_PATH, PROJECTS_READ_SCOPE),
         ("GET", f"{RUNS_PATH}/{uuid4()}", PROJECTS_READ_SCOPE),
         ("GET", f"{RUNS_PATH}/{uuid4()}/summary", PROJECTS_READ_SCOPE),
         ("GET", f"{RUNS_PATH}/{uuid4()}/grid", PROJECTS_READ_SCOPE),

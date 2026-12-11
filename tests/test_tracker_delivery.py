@@ -357,11 +357,45 @@ def test_early_and_concurrent_delivery_preserve_one_observation(schema, planned)
     assert (row.status, row.rank, row.observed_at) == ("SUCCEEDED", 2, OBSERVED_AT)
 
 
-def test_delivery_failure_schedules_next_attempt_and_preserves_history(schema, planned):
+@pytest.mark.parametrize("defer_first", [False, True])
+def test_delivery_failure_schedules_next_attempt_and_preserves_history(
+    schema, planned, defer_first
+):
     with Session(schema[1]) as session:
         assert dispatch_one(lambda *_: None)
-        failing = FakeProvider(temporary_failure_case=FIXTURE["cases"][0]["id"])
-        execute_check(session, planned, 1, failing, top_n=FIXTURE["top_n"])
+        failing = RecordingProvider(
+            FakeProvider(temporary_failure_case=FIXTURE["cases"][0]["id"])
+        )
+        delivery_no = 1
+        if defer_first:
+            execute_check(
+                session,
+                planned,
+                1,
+                failing,
+                top_n=FIXTURE["top_n"],
+                quota=FixedQuota(5),
+            )
+            assert not failing.requests
+            query(
+                schema,
+                "UPDATE requested_jobs SET available_at = now() WHERE check_id = :id",
+                {"id": planned},
+            )
+            published = []
+            assert dispatch_one(published.append)
+            [delivery] = published
+            assert (delivery.attempt_no, delivery.delivery_no) == (1, 2)
+            delivery_no = delivery.delivery_no
+        execute_check(
+            session,
+            planned,
+            1,
+            failing,
+            top_n=FIXTURE["top_n"],
+            delivery_no=delivery_no,
+        )
+        assert len(failing.requests) == 1
         assert persisted_check(schema, planned).status == "PENDING"
         assert persisted_check(schema, planned).check_id is None
         assert not dispatch_one(lambda *_: pytest.fail("retry published early"))
@@ -373,7 +407,11 @@ def test_delivery_failure_schedules_next_attempt_and_preserves_history(schema, p
         """,
             {"id": planned},
         )
-        assert (failed.attempt_no, failed.error_code) == (1, "TEMPORARY_PROVIDER_ERROR")
+        assert (failed.attempt_no, failed.delivery_no, failed.error_code) == (
+            1,
+            delivery_no,
+            "TEMPORARY_PROVIDER_ERROR",
+        )
         assert (retry.attempt_no, retry.delivery_no) == (2, 1)
         assert 0 < retry.delay.total_seconds() <= 5.5
         query(
@@ -873,7 +911,9 @@ def test_post_to_real_celery_worker_without_manual_planning(
                         timeout=45,
                     )
                     assert report()["succeeded_check_count"] == 50
-                    assert publications() == 50
+                    wait_until(
+                        lambda: publications() == 50, dispatcher, worker, finalizer
+                    )
                     assert (
                         query(
                             schema, "SELECT count(*) AS n FROM position_observations"

@@ -8,7 +8,7 @@ from django.db.models import FilteredRelation, Q
 from django.http import HttpRequest, JsonResponse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_http_methods
 from pydantic import ValidationError
 
 from apps.monolith.tracker_client import TrackerResponseError, submit_tracking_runs
@@ -24,13 +24,20 @@ from apps.tracker_contract import (
 )
 
 from .models import Location
+from .run_read_views import company_run_history
 from .tracker_access import get_tracking_company, issue_company_token
 
 
 @transaction.non_atomic_requests
 @never_cache
 @csrf_protect
-@require_POST
+@require_http_methods(["GET", "POST"])
+def tracking_runs(request: HttpRequest, company_id: int) -> JsonResponse:
+    if request.method == "GET":
+        return company_run_history(request, company_id)
+    return start_tracking_runs(request, company_id)
+
+
 def start_tracking_runs(request: HttpRequest, company_id: int) -> JsonResponse:
     company = get_tracking_company(request, company_id, write=True)
     if isinstance(company, JsonResponse):

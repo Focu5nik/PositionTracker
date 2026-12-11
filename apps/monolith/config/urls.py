@@ -2,7 +2,13 @@ from django.contrib import admin
 from django.urls import include, path
 
 from apps.monolith.catalog.project_views import tracking_project, tracking_projects
-from apps.monolith.catalog.run_views import start_tracking_runs
+from apps.monolith.catalog.run_read_views import (
+    project_run_history,
+    run_grid,
+    run_status,
+    run_summary,
+)
+from apps.monolith.catalog.run_views import tracking_runs
 from apps.monolith.catalog.tracker_views import get_tracker_identity
 from apps.monolith.catalog.views import CompanyList, CompanyLocationList, LocationDetail
 
@@ -29,8 +35,28 @@ urlpatterns = [
     ),
     path(
         "api/v1/companies/<int:company_id>/tracking-runs",
-        start_tracking_runs,
+        tracking_runs,
         name="company-tracking-runs",
+    ),
+    path(
+        "api/v1/companies/<int:company_id>/tracking-projects/<uuid:project_id>/runs",
+        project_run_history,
+        name="company-project-run-history",
+    ),
+    path(
+        "api/v1/companies/<int:company_id>/tracking-runs/<uuid:run_id>",
+        run_status,
+        name="company-tracking-run",
+    ),
+    path(
+        "api/v1/companies/<int:company_id>/tracking-runs/<uuid:run_id>/summary",
+        run_summary,
+        name="company-tracking-run-summary",
+    ),
+    path(
+        "api/v1/companies/<int:company_id>/tracking-runs/<uuid:run_id>/grid",
+        run_grid,
+        name="company-tracking-run-grid",
     ),
     path(
         "api/v1/companies/<int:company_id>/locations",

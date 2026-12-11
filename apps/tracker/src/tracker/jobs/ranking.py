@@ -1,14 +1,8 @@
 from dataclasses import dataclass
-from enum import StrEnum
+
+from apps.tracker_read_contract import PositionOutcome as PositionOutcome
 
 from ..providers.contract import SearchResult
-
-
-class PositionOutcome(StrEnum):
-    FOUND = "FOUND"
-    NOT_FOUND = "NOT_FOUND"
-    NO_DATA = "NO_DATA"
-    AMBIGUOUS = "AMBIGUOUS"
 
 
 @dataclass(frozen=True)

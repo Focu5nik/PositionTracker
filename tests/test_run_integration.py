@@ -239,3 +239,234 @@ def test_browser_to_tracker_to_planner(
         assert (
             post(browser, company, csrf, {"catalogs": CATALOGS[:1]}).status_code == 409
         )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_v013_company_acceptance(owner_branch, tracker_over_http, settings):
+    settings.TRACKER_BASE_URL = tracker_over_http
+    owner, company, branch = owner_branch
+    sibling = Company.objects.create(tenant=company.tenant, name="Sibling")
+    foreign = Company.objects.create(
+        tenant=Tenant.objects.create(name="Foreign", tracker_enabled=True),
+        name="Foreign company",
+    )
+    owner.set_password("fixture-owner")
+    owner.save(update_fields=["password"])
+
+    browser = Client(enforce_csrf_checks=True)
+    csrf = browser.get("/api/v1/auth/csrf").json()["csrfToken"]
+    login = browser.post(
+        "/api/v1/auth/login",
+        {"username": owner.username, "password": "fixture-owner"},
+        content_type="application/json",
+        headers={"X-CSRFToken": csrf},
+    )
+    assert login.status_code == 200
+    csrf = login.json()["csrfToken"]
+    companies = browser.get("/api/v1/companies")
+    assert companies.status_code == 200
+    assert companies.json() == [
+        {"id": company.pk, "name": company.name},
+        {"id": sibling.pk, "name": sibling.name},
+    ]
+    company_id = companies.json()[0]["id"]
+    base = f"/api/v1/companies/{company_id}"
+    projects = f"{base}/tracking-projects"
+    headers = {"X-CSRFToken": csrf}
+    created = browser.post(
+        projects,
+        {
+            "catalog_code": "fake_maps",
+            "keywords": ["coffee"],
+            "grid": {"size": 5, "radius_m": 1000},
+        },
+        content_type="application/json",
+        headers=headers,
+    )
+    assert created.status_code == 201
+    project_id = created.json()["id"]
+    project_url = f"{projects}/{project_id}"
+    assert created.headers["Location"] == project_url
+    update = {"config_version": 1, "keywords": ["espresso", "latte"]}
+    updated = browser.patch(
+        project_url, update, content_type="application/json", headers=headers
+    )
+    assert updated.status_code == 200
+    current = updated.json()
+    assert current["config_version"] == 2
+    assert current["keywords"] == update["keywords"]
+
+    denied_update = {"config_version": 2, "keywords": ["wrong company"]}
+    for denied_company in (foreign, sibling):
+        denied = f"/api/v1/companies/{denied_company.pk}/tracking-projects/{project_id}"
+        assert browser.get(denied).status_code == 404
+        assert (
+            browser.patch(
+                denied, denied_update, content_type="application/json", headers=headers
+            ).status_code
+            == 404
+        )
+    unchanged = browser.get(project_url)
+    assert unchanged.status_code == 200
+    assert unchanged.json() == current
+
+    history_url = f"{base}/tracking-runs"
+    missing = post(browser, company, csrf, {"catalogs": ["fake_directory"]}, "missing")
+    assert missing.status_code == 404
+    assert missing.json() == {"detail": "A selected catalog has no Tracker project."}
+    accepted = browser.post(
+        history_url,
+        {"catalogs": ["fake_maps"], "location_ids": [branch.pk]},
+        content_type="application/json",
+        headers=headers | {"Idempotency-Key": "v013-acceptance"},
+    )
+    assert accepted.status_code == 202
+    [receipt] = accepted.json()["runs"]
+    history = browser.get(history_url, {"limit": 1})
+    assert history.status_code == 200
+    assert history.json()["company_id"] == company_id
+    [entry] = history.json()["items"]
+    assert entry["run_id"] == receipt["run_id"]
+    assert entry["project_id"] == project_id
+    assert history.json()["next_cursor"] is None
+    run_url = f"{history_url}/{entry['run_id']}"
+    status = browser.get(run_url)
+    summary = browser.get(f"{run_url}/summary")
+    grid = browser.get(f"{run_url}/grid")
+    for response in (status, summary, grid):
+        assert response.status_code == 200
+        assert response.json()["run_id"] == entry["run_id"]
+    assert status.json()["status"] == "PENDING"
+    assert status.json()["config_version"] == receipt["config_version"] == 2
+    assert summary.json()["report_status"] == "PENDING"
+    assert summary.json()["total_checks"] == 0
+    assert summary.json()["coverage_pct"] is None
+    assert grid.json()["report_status"] == "PENDING"
+    assert [keyword["text"] for keyword in grid.json()["keywords"]] == current[
+        "keywords"
+    ]
+    [branch_grid] = grid.json()["grids"]
+    assert branch_grid["location_id"] == branch.pk
+    assert len(branch_grid["points"]) == 25
+    assert branch_grid["keyword_results"] == []
+
+    for denied_company in (foreign, sibling):
+        other_history = f"/api/v1/companies/{denied_company.pk}/tracking-runs"
+        for suffix in ("", "/summary", "/grid"):
+            assert (
+                browser.get(f"{other_history}/{entry['run_id']}{suffix}").status_code
+                == 404
+            )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("lost_responses", [1, 2])
+def test_v013_replays_committed_batch_after_lost_response(
+    owner_branch, tracker_over_http, settings, schema, monkeypatch, lost_responses
+):
+    settings.TRACKER_BASE_URL = tracker_over_http
+    owner, company, _ = owner_branch
+    browser, csrf = signed_in(owner)
+    catalogs = ["fake_maps", "fake_directory"]
+    for catalog in catalogs:
+        created = browser.post(
+            reverse("company-tracking-projects", args=[company.pk]),
+            {
+                "catalog_code": catalog,
+                "keywords": ["coffee"],
+                "grid": {"size": 5, "radius_m": 1000},
+            },
+            content_type="application/json",
+            headers={"X-CSRFToken": csrf},
+        )
+        assert created.status_code == 201
+    assert counts(schema)[0] == 0
+    client_class = httpx2.Client
+    commands = []
+    committed = []
+
+    with client_class(timeout=2.0, trust_env=False) as tracker:
+
+        def drop_response(request):
+            response = tracker.send(request)
+            assert response.status_code == 202
+            commands.append((request.headers["Idempotency-Key"], request.content))
+            committed.append([row["run_id"] for row in response.json()["runs"]])
+            assert counts(schema)[0] == len(catalogs)
+            if len(committed) <= lost_responses:
+                raise httpx2.ReadTimeout(
+                    "response lost after acceptance", request=request
+                )
+            return response
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                httpx2,
+                "Client",
+                lambda **kwargs: client_class(
+                    transport=httpx2.MockTransport(drop_response), **kwargs
+                ),
+            )
+            response = post(
+                browser, company, csrf, {"catalogs": catalogs}, "lost-response"
+            )
+            assert response.status_code == (202 if lost_responses == 1 else 504)
+            assert len(commands) == 2
+            assert commands[0] == commands[1]
+            assert committed[0] == committed[1]
+            assert len(set(committed[0])) == len(catalogs)
+            if lost_responses == 1:
+                assert [row["run_id"] for row in response.json()["runs"]] == committed[
+                    0
+                ]
+            else:
+                assert response.json() == {"detail": "Tracker request timed out."}
+
+    replay = post(browser, company, csrf, {"catalogs": catalogs[::-1]}, "lost-response")
+    assert replay.status_code == 202
+    assert [row["run_id"] for row in replay.json()["runs"]] == committed[0]
+    reject = post(browser, company, csrf, {"catalogs": catalogs[:1]}, "lost-response")
+    assert reject.status_code == 409
+    assert counts(schema)[0] == len(catalogs)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("failure", "attempts", "status", "detail"),
+    [
+        ("timeout", 2, 504, "Tracker request timed out."),
+        ("connection", 1, 502, "Tracker request failed."),
+        ("upstream error", 1, 502, "Tracker request failed."),
+        ("invalid JSON", 1, 502, "Tracker request failed."),
+        ("missing key", 0, 503, "Tracker integration unavailable."),
+    ],
+)
+def test_v013_history_http_failures(
+    owner_branch, monkeypatch, settings, failure, attempts, status, detail
+):
+    owner, company, _ = owner_branch
+    browser, _ = signed_in(owner)
+    client_class = httpx2.Client
+    called = []
+
+    def handle(request):
+        called.append(request.method)
+        if failure == "timeout":
+            raise httpx2.ReadTimeout("private upstream details", request=request)
+        if failure == "connection":
+            raise httpx2.ConnectError("private upstream details", request=request)
+        if failure == "upstream error":
+            return httpx2.Response(500, text="private upstream details")
+        return httpx2.Response(200, text="private upstream details")
+
+    if failure == "missing key":
+        settings.TRACKER_PRIVATE_KEY = ""
+    monkeypatch.setattr(
+        httpx2,
+        "Client",
+        lambda **kwargs: client_class(transport=httpx2.MockTransport(handle), **kwargs),
+    )
+    response = browser.get(reverse("company-tracking-runs", args=[company.pk]))
+    assert response.status_code == status
+    assert response.json() == {"detail": detail}
+    assert called == ["GET"] * attempts

@@ -210,7 +210,7 @@ with httpx2.Client(
 $runKey = [guid]::NewGuid().ToString()
 $result = Invoke-RestMethod "$base/api/v1/companies/$companyId/tracking-runs" -Method Post -WebSession $positionSession `
     -ContentType 'application/json' -Headers @{ 'X-CSRFToken' = $login.csrfToken; 'Idempotency-Key' = $runKey } `
-    -Body (@{ catalogs = @('fake_maps', 'fake_directory', 'fake_catalog_3') } | ConvertTo-Json)
+    -Body (@{ catalogs = @('fake_maps') } | ConvertTo-Json)
 $result.runs
 ```
 
@@ -240,7 +240,7 @@ Django передаёт исходный ключ в `POST /internal/v1/tracking
 }
 ```
 
-Повтор с тем же ключом и составом каталогов возвращает исходные ID и текущие статусы. Другой состав с тем же ключом даёт `409`. Для нового замера используй новый ключ. Отсутствие проекта одного из выбранных каталогов даёт `404` для пакета.
+Повтор с тем же ключом и составом каталогов возвращает исходные ID и текущие статусы. Если запрос завершился с `504`, повтори его с тем же `$runKey` и составом каталогов. Другой состав с тем же ключом даёт `409`. Для нового замера используй новый ключ. Отсутствие проекта одного из выбранных каталогов даёт `404` для пакета.
 
 После ответа `202` фоновый сервис `planner` сам подбирает Run в статусе `PENDING` и создаёт задания. После перезапуска он подбирает и ранее принятые Run. Ручной CLI появился в v0.7 как временное решение до появления фонового Planner в v0.9.
 
@@ -256,6 +256,37 @@ Django передаёт исходный ключ в `POST /internal/v1/tracking
 
 ```powershell
 docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 -e RUN_TRACKER_ASYNC_TESTS=1 -e RUN_TRACKER_LONG_DELIVERY_WAIT=1 dispatcher python -m pytest --tb=short tests/test_tracker_delivery.py::test_post_to_real_celery_worker_without_manual_planning
+```
+
+## История и отчёты через Django
+
+После входа открой историю выбранной компании. `GET /api/v1/companies/{company_id}/tracking-runs` возвращает замеры по всем её проектам от новых к старым. Для истории одного проекта используй `GET /api/v1/companies/{company_id}/tracking-projects/{project_id}/runs`. В обоих случаях `limit` по умолчанию равен 20, максимум 100. Для следующей страницы передай `next_cursor` из ответа как `cursor`.
+
+Открой замер через `GET /api/v1/companies/{company_id}/tracking-runs/{run_id}`. Добавь `/summary` для сводки или `/grid` для карты. Каждый GET показывает данные на момент своей выборки. Во время `RUNNING` доступны накопленные результаты, после `PARTIAL_FAILED` — итоговые. Отчёт использует конфигурацию из момента приёма Run. [ADR-0022](docs/adr/0022-company-run-history.md)
+
+Следующий пример открывает последний замер выбранной компании. Выполни его после входа и запуска замера.
+
+```powershell
+$runsUrl = "$base/api/v1/companies/$companyId/tracking-runs"
+$history = Invoke-RestMethod "${runsUrl}?limit=20" -WebSession $positionSession
+if ($history.items.Count -gt 0) {
+    $runId = $history.items[0].run_id
+    Invoke-RestMethod "$runsUrl/$runId" -WebSession $positionSession
+    Invoke-RestMethod "$runsUrl/$runId/summary" -WebSession $positionSession
+    Invoke-RestMethod "$runsUrl/$runId/grid" -WebSession $positionSession
+}
+if ($history.next_cursor) {
+    $cursor = [uri]::EscapeDataString($history.next_cursor)
+    Invoke-RestMethod "${runsUrl}?limit=20&cursor=$cursor" -WebSession $positionSession
+}
+```
+
+Историю одного проекта из примера настройки можно получить через `Invoke-RestMethod "$projectsUrl/$($project.id)/runs" -WebSession $positionSession`.
+
+Сквозную проверку v0.13 можно запустить в Compose. Она создаёт отдельную тестовую схему Tracker и использует тестовую БД Django.
+
+```powershell
+docker compose run --build --rm -T -e RUN_TRACKER_DB_TESTS=1 tracker python -m pytest -q tests/test_run_integration.py -k v013
 ```
 
 ## Демо-данные и админка
@@ -281,17 +312,29 @@ docker compose exec monolith python -m apps.monolith.manage createsuperuser
 
 `GET /api/v1/auth/csrf` устанавливает cookie `csrftoken` и возвращает `csrfToken`. `POST /api/v1/auth/login` принимает JSON с `username` и `password`, CSRF-cookie и заголовок `X-CSRFToken`. При успешном входе сервер устанавливает `sessionid` и возвращает новый CSRF-токен. `POST /api/v1/auth/logout` с этим токеном завершает сессию и возвращает `204`.
 
-В примере PowerShell запросит пароль интерактивно. Подставь ID компании из вывода `seed_demo`.
+В примере PowerShell запросит пароль интерактивно, затем получит доступные компании. При нескольких компаниях выбери ID из списка.
 
 ```powershell
 $base = 'http://localhost:8000'
-$companyId = Read-Host 'Company ID from seed_demo'
 $csrf = Invoke-RestMethod "$base/api/v1/auth/csrf" -SessionVariable positionSession
 $credentials = Get-Credential -UserName 'demo-owner' -Message 'Coffee Demo'
 $login = Invoke-RestMethod "$base/api/v1/auth/login" -Method Post -WebSession $positionSession `
     -ContentType 'application/json' -Headers @{ 'X-CSRFToken' = $csrf.csrfToken } `
     -Body (@{ username = $credentials.UserName; password = $credentials.GetNetworkCredential().Password } | ConvertTo-Json)
+$companies = Invoke-RestMethod "$base/api/v1/companies" -WebSession $positionSession
+if ($companies.Count -eq 0) { throw 'Нет доступных компаний' }
+if ($companies.Count -eq 1) {
+    $companyId = $companies[0].id
+} else {
+    $companies | Format-Table id, name
+    $companyId = Read-Host 'ID компании'
+}
 Invoke-RestMethod "$base/api/v1/companies/$companyId/locations" -WebSession $positionSession
+```
+
+С той же сессией можно [настроить проект](#компании-и-проекты-мониторинга-через-django), [запустить замер](#ручной-запуск-мониторинга) и [открыть отчёт](#история-и-отчёты-через-django). После проверки выйди из сессии.
+
+```powershell
 Invoke-RestMethod "$base/api/v1/auth/logout" -Method Post -WebSession $positionSession `
     -Headers @{ 'X-CSRFToken' = $login.csrfToken }
 ```

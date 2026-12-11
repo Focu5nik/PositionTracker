@@ -1,7 +1,7 @@
 from uuid import UUID
 
 import httpx2
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 
 from apps.tracker_contract import (
     IDEMPOTENCY_HEADER,
@@ -23,6 +23,49 @@ class TrackerResponseError(Exception):
     pass
 
 
+def request_tracker(
+    base_url: str,
+    path: str,
+    *,
+    token: str,
+    method: str,
+    body: bytes | None = None,
+    params: dict[str, str] | None = None,
+) -> httpx2.Response:
+    url = f"{base_url.rstrip('/')}{path}"
+    headers = {"Authorization": f"Bearer {token}"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    with httpx2.Client(timeout=2.0, follow_redirects=False, trust_env=False) as client:
+        try:
+            response = client.request(
+                method, url, headers=headers, content=body, params=params
+            )
+        except httpx2.TimeoutException:
+            if method != "GET":
+                raise
+            response = client.get(url, headers=headers, params=params)
+    response.raise_for_status()
+    if response.status_code != (201 if method == "POST" else 200):
+        raise TrackerResponseError("Unexpected Tracker response status")
+    return response
+
+
+def fetch_tracking_read[Result: BaseModel](
+    base_url: str,
+    path: str,
+    *,
+    token: str,
+    schema: type[Result],
+    params: dict[str, str] | None = None,
+) -> Result:
+    response = request_tracker(base_url, path, token=token, method="GET", params=params)
+    try:
+        return schema.model_validate_json(response.content, strict=True)
+    except ValueError:
+        raise TrackerResponseError("Invalid Tracker response") from None
+
+
 def request_tracking_projects(
     base_url: str,
     *,
@@ -32,20 +75,7 @@ def request_tracking_projects(
     body: bytes | None,
 ) -> ProjectRead | list[ProjectRead]:
     path = PROJECTS_PATH if project_id is None else f"{PROJECTS_PATH}/{project_id}"
-    url = f"{base_url.rstrip('/')}{path}"
-    headers = {"Authorization": f"Bearer {token}"}
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-    with httpx2.Client(timeout=2.0, follow_redirects=False, trust_env=False) as client:
-        try:
-            response = client.request(method, url, headers=headers, content=body)
-        except httpx2.TimeoutException:
-            if method != "GET":
-                raise
-            response = client.get(url, headers=headers)
-    response.raise_for_status()
-    if response.status_code != (201 if method == "POST" else 200):
-        raise TrackerResponseError("Unexpected Tracker response status")
+    response = request_tracker(base_url, path, token=token, method=method, body=body)
     try:
         if method == "GET" and project_id is None:
             return PROJECT_LIST.validate_json(response.content, strict=True)
