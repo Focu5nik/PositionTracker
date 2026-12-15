@@ -63,5 +63,5 @@ module = ["apps.monolith.catalog.*", "apps.monolith.monitoring.http"]
 disallow_subclassing_any = false
 
 [[tool.mypy.overrides]]
-module = ["apps.monolith.config.session_views", "apps.monolith.integrations.tracker.diagnostics", "apps.monolith.monitoring.http"]
+module = ["apps.monolith.config.session_views", "apps.monolith.monitoring.http"]
 disallow_untyped_decorators = false

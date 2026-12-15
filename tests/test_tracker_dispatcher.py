@@ -8,7 +8,7 @@ from apps.tracker.src.tracker.check_delivery import dispatcher
 from apps.tracker.src.tracker.projects.runs.policy import CatalogCapacity, QueueClass
 from apps.tracker_contract.catalog import CatalogCode
 
-from .test_tracker_runs import run_async
+from .helpers.tracker_db import run_async
 
 SMALL, BULK = QueueClass.SMALL, QueueClass.BULK
 CAPACITY = CatalogCapacity(small=3, bulk=2)

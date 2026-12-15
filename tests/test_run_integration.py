@@ -8,6 +8,7 @@ from django.core.management import call_command
 from django.db import connection
 from django.test import Client
 from django.urls import reverse
+from pydantic import ValidationError
 
 from apps.monolith.catalog.models import (
     Company,
@@ -19,8 +20,9 @@ from apps.monolith.catalog.models import (
 from apps.tracker_contract.auth import PROJECTS_READ_SCOPE, RUNS_WRITE_SCOPE
 from apps.tracker_contract.runs import INTERNAL_RUNS_PATH
 
-from .test_tracker_projects import authorization, post_project
-from .test_tracker_runs import CATALOGS, counts, get_run
+from .helpers.browser import issue_csrf, post_login, post_run, signed_in
+from .helpers.tracker import CATALOGS, authorization, cells, get_run, post_project
+from .helpers.tracker_db import counts, plan, run_async
 from .tracker_process import process, wait_until
 
 
@@ -38,21 +40,6 @@ def owner_branch(django_user_model, settings, private_key_pem):
         location=branch, catalog_code="fake_maps", external_place_id="map-1"
     )
     return owner, company, branch
-
-
-def signed_in(owner):
-    browser = Client(enforce_csrf_checks=True)
-    browser.force_login(owner)
-    return browser, browser.get(reverse("auth-csrf")).json()["csrfToken"]
-
-
-def post(browser, company, csrf, payload, key="browser-1"):
-    return browser.post(
-        reverse("company-tracking-runs", args=[company.pk]),
-        payload,
-        content_type="application/json",
-        headers={"X-CSRFToken": csrf, "Idempotency-Key": key},
-    )
 
 
 @pytest.mark.django_db
@@ -119,7 +106,7 @@ def test_tracker_errors_depend_on_operation(
     if method == "GET":
         response = browser.get(url)
     elif path == "tracking-runs":
-        response = post(browser, company, csrf, {"catalogs": ["fake_maps"]})
+        response = post_run(browser, company, csrf, {"catalogs": ["fake_maps"]})
     else:
         payload = (
             project_payload
@@ -137,6 +124,7 @@ def test_tracker_errors_depend_on_operation(
     if method == "PATCH" and status == 409:
         expected["current_version"] = 2**63 - 1
     assert calls == [method]
+    assert response.exception is True
     assert response.status_code == status
     assert response.json() == expected
     assert "no-store" in response.headers["Cache-Control"]
@@ -186,7 +174,7 @@ def test_retry_posts_exact_command_and_never_logs_secrets(
         return client_class(transport=httpx2.MockTransport(handle), **kwargs)
 
     monkeypatch.setattr(httpx2, "Client", make_client)
-    response = post(
+    response = post_run(
         browser,
         company,
         csrf,
@@ -218,10 +206,11 @@ def test_only_session_owner_can_send_valid_selection(
     )
     browser, csrf = signed_in(owner)
     payload = {"catalogs": ["fake_maps"]}
-    assert post(browser, company, "", payload).status_code == 403
-    assert post(browser, company, csrf, payload, "").status_code == 422
+    assert post_run(browser, company, "", payload).status_code == 403
+    assert post_run(browser, company, csrf, payload, "").status_code == 422
     assert (
-        post(browser, company, csrf, payload, "duplicate,duplicate").status_code == 422
+        post_run(browser, company, csrf, payload, "duplicate,duplicate").status_code
+        == 422
     )
 
     outsider = Company.objects.create(
@@ -234,7 +223,7 @@ def test_only_session_owner_can_send_valid_selection(
     inactive = Location.objects.create(
         company=company, name="Inactive", latitude=0, longitude=0, is_active=False
     )
-    assert post(browser, outsider, csrf, payload).status_code == 404
+    assert post_run(browser, outsider, csrf, payload).status_code == 404
 
     for override in (
         {"catalogs": []},
@@ -247,23 +236,25 @@ def test_only_session_owner_can_send_valid_selection(
         {"location_ids": [inactive.id]},
         {"location_ids": [9999]},
     ):
-        assert post(browser, company, csrf, payload | override).status_code == 422
-    hidden = post(
+        assert post_run(browser, company, csrf, payload | override).status_code == 422
+    hidden = post_run(
         browser, company, csrf, payload | {"location_ids": [foreign_branch.id]}
     )
-    missing = post(browser, company, csrf, payload | {"location_ids": [9999]})
-    assert hidden.json() == missing.json()
+    missing = post_run(browser, company, csrf, payload | {"location_ids": [9999]})
+    expected = {"detail": "Select active branches of this company."}
+    assert hidden.json() == missing.json() == expected
+    assert hidden.exception is True
 
     branch.is_active = False
     branch.save(update_fields=["is_active"])
-    assert post(browser, company, csrf, payload).status_code == 422
+    assert post_run(browser, company, csrf, payload).status_code == 422
     viewer = django_user_model.objects.create_user(username="viewer")
     Membership.objects.create(
         user=viewer, tenant_id=company.tenant_id, role=Membership.Role.VIEWER
     )
     reader, csrf = signed_in(viewer)
-    assert post(reader, company, csrf, payload).status_code == 404
-    assert post(Client(), company, csrf, payload).status_code == 403
+    assert post_run(reader, company, csrf, payload).status_code == 404
+    assert post_run(Client(), company, csrf, payload).status_code == 403
 
 
 @pytest.mark.django_db(transaction=True)
@@ -302,7 +293,7 @@ def test_browser_to_tracker_to_planner(
                 },
             )
         browser, csrf = signed_in(owner)
-        response = post(browser, company, csrf, {"catalogs": CATALOGS})
+        response = post_run(browser, company, csrf, {"catalogs": CATALOGS})
         assert response.status_code == 202, response.content
         assert counts(schema) == (3, 3, 75, 0)
 
@@ -317,13 +308,14 @@ def test_browser_to_tracker_to_planner(
             assert report["check_count"] == 150
             assert report["skipped_location_ids"] == []
         assert counts(schema) == (3, 3, 75, 450)
-        replay = post(browser, company, csrf, {"catalogs": CATALOGS[::-1]})
+        replay = post_run(browser, company, csrf, {"catalogs": CATALOGS[::-1]})
         assert [run["run_id"] for run in replay.json()["runs"]] == [
             run["run_id"] for run in runs
         ]
         assert {run["status"] for run in replay.json()["runs"]} == {"RUNNING"}
         assert (
-            post(browser, company, csrf, {"catalogs": CATALOGS[:1]}).status_code == 409
+            post_run(browser, company, csrf, {"catalogs": CATALOGS[:1]}).status_code
+            == 409
         )
 
 
@@ -340,12 +332,10 @@ def test_v013_company_acceptance(owner_branch, tracker_over_http, settings):
     owner.save(update_fields=["password"])
 
     browser = Client(enforce_csrf_checks=True)
-    csrf = browser.get("/api/v1/auth/csrf").json()["csrfToken"]
-    login = browser.post(
-        "/api/v1/auth/login",
+    login = post_login(
+        browser,
         {"username": owner.username, "password": "fixture-owner"},
-        content_type="application/json",
-        headers={"X-CSRFToken": csrf},
+        HTTP_X_CSRFTOKEN=issue_csrf(browser),
     )
     assert login.status_code == 200
     csrf = login.json()["csrfToken"]
@@ -397,7 +387,9 @@ def test_v013_company_acceptance(owner_branch, tracker_over_http, settings):
     assert unchanged.json() == current
 
     history_url = f"{base}/tracking-runs"
-    missing = post(browser, company, csrf, {"catalogs": ["fake_directory"]}, "missing")
+    missing = post_run(
+        browser, company, csrf, {"catalogs": ["fake_directory"]}, "missing"
+    )
     assert missing.status_code == 404
     assert missing.json() == {"detail": "A selected catalog has no Tracker project."}
     accepted = browser.post(
@@ -435,6 +427,34 @@ def test_v013_company_acceptance(owner_branch, tracker_over_http, settings):
     assert branch_grid["location_id"] == branch.pk
     assert len(branch_grid["points"]) == 25
     assert branch_grid["keyword_results"] == []
+
+    [planned] = run_async(plan(receipt["run_id"]))
+    assert planned.check_count == 50
+    [running] = browser.get(history_url).json()["items"]
+    assert running["run_id"] == entry["run_id"]
+    assert running["status"] == "RUNNING"
+    status = browser.get(run_url).json()
+    summary = browser.get(f"{run_url}/summary").json()
+    grid = browser.get(f"{run_url}/grid").json()
+    assert (
+        status["status"]
+        == summary["report_status"]
+        == grid["report_status"]
+        == "RUNNING"
+    )
+    assert (
+        status["check_count"]
+        == status["pending_check_count"]
+        == summary["total_checks"]
+        == 50
+    )
+    assert status["config_version"] == 2
+    [running_grid] = grid["grids"]
+    assert running_grid["location_id"] == branch.pk
+    assert len(cells(running_grid)) == 50
+    assert {cell["state"] for cell in cells(running_grid)} == {"PENDING"}
+    sibling_history = browser.get(f"/api/v1/companies/{sibling.pk}/tracking-runs")
+    assert sibling_history.json()["items"] == []
 
     for denied_company in (foreign, sibling):
         other_history = f"/api/v1/companies/{denied_company.pk}/tracking-runs"
@@ -493,7 +513,7 @@ def test_v013_replays_committed_batch_after_lost_response(
                     transport=httpx2.MockTransport(drop_response), **kwargs
                 ),
             )
-            response = post(
+            response = post_run(
                 browser, company, csrf, {"catalogs": catalogs}, "lost-response"
             )
             assert response.status_code == (202 if lost_responses == 1 else 504)
@@ -508,10 +528,14 @@ def test_v013_replays_committed_batch_after_lost_response(
             else:
                 assert response.json() == {"detail": "Tracker request timed out."}
 
-    replay = post(browser, company, csrf, {"catalogs": catalogs[::-1]}, "lost-response")
+    replay = post_run(
+        browser, company, csrf, {"catalogs": catalogs[::-1]}, "lost-response"
+    )
     assert replay.status_code == 202
     assert [row["run_id"] for row in replay.json()["runs"]] == committed[0]
-    reject = post(browser, company, csrf, {"catalogs": catalogs[:1]}, "lost-response")
+    reject = post_run(
+        browser, company, csrf, {"catalogs": catalogs[:1]}, "lost-response"
+    )
     assert reject.status_code == 409
     assert counts(schema)[0] == len(catalogs)
 
@@ -556,3 +580,40 @@ def test_v013_history_http_failures(
     assert response.status_code == status
     assert response.json() == {"detail": detail}
     assert called == ["GET"] * attempts
+
+
+@pytest.mark.django_db
+def test_invalid_branch_data_is_rejected_before_tracker(owner_branch, monkeypatch):
+    owner, company, branch = owner_branch
+    LocationListing.objects.filter(location=branch).update(external_place_id="   ")
+
+    def fail(*args, **kwargs):
+        pytest.fail("Invalid branch data reached Tracker")
+
+    monkeypatch.setattr(
+        "apps.monolith.monitoring.runs.service.TrackerClient.submit_runs", fail
+    )
+    browser, csrf = signed_in(owner)
+    response = post_run(browser, company, csrf, {"catalogs": ["fake_maps"]})
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Invalid branch coordinates or listings."}
+    assert response.exception is True
+
+
+@pytest.mark.django_db
+def test_validation_error_after_command_build_is_not_a_branch_error(
+    owner_branch, monkeypatch
+):
+    owner, company, _ = owner_branch
+    error = ValidationError.from_exception_data("Unexpected client error", [])
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(
+        "apps.monolith.monitoring.runs.service.TrackerClient.submit_runs", fail
+    )
+    browser, csrf = signed_in(owner)
+    with pytest.raises(ValidationError) as caught:
+        post_run(browser, company, csrf, {"catalogs": ["fake_maps"]})
+    assert caught.value is error

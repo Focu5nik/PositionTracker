@@ -20,9 +20,9 @@ from apps.tracker.src.tracker.providers.contract import (
 from apps.tracker.src.tracker.providers.fake import FakeProvider
 from apps.tracker_contract.auth import PROJECTS_READ_SCOPE, RUNS_WRITE_SCOPE
 
-from .test_tracker_projects import authorization, post_project
+from .helpers.tracker import authorization, command, post_project, submit
+from .helpers.tracker_db import plan, query, run_async
 from .test_tracker_provider import FIXTURE, OBSERVED_AT
-from .test_tracker_runs import command, plan, query, run_async, submit
 
 
 @pytest.fixture

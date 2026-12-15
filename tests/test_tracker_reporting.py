@@ -15,8 +15,8 @@ from apps.tracker_contract.auth import (
     RUNS_WRITE_SCOPE,
 )
 
-from .test_tracker_projects import authorization, post_project
-from .test_tracker_runs import command, plan, query, run_async, submit
+from .helpers.tracker import authorization, cells, command, post_project, submit
+from .helpers.tracker_db import plan, query, run_async, save_fixture_observations
 
 
 @pytest.fixture
@@ -46,10 +46,6 @@ def read(client, headers, path, **params):
 
 def report(client, headers, run_id, part):
     return read(client, headers, f"{RUNS_PATH}/{run_id}/{part}")
-
-
-def cells(grid):
-    return [cell for group in grid["keyword_results"] for cell in group["cells"]]
 
 
 def test_project_history_keyset(database_client, schema, project, headers):
@@ -150,23 +146,6 @@ def test_grid_uses_pinned_version_and_only_its_run_checks(
             for cell in cells(grid)
             if cell["state"] == "PENDING"
         )
-
-
-def save_fixture_observations(schema, run_id, count, outcome, rank):
-    query(
-        schema,
-        """
-        WITH measured AS (
-            UPDATE check_jobs SET status = 'SUCCEEDED' WHERE id IN (
-                SELECT id FROM check_jobs WHERE run_id = :run AND status = 'PENDING'
-                ORDER BY location_id, keyword_id, row_no, col_no LIMIT :count
-            ) RETURNING id
-        )
-        INSERT INTO position_observations (check_id, outcome, rank, observed_at, source_method)
-        SELECT id, :outcome, :rank, now(), 'test' FROM measured
-    """,
-        dict(run=run_id, count=count, outcome=outcome, rank=rank),
-    )
 
 
 def test_empty_completed_run(database_client, project, headers):

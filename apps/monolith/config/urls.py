@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.urls import include, path
 
-from apps.monolith.integrations.tracker.diagnostics import get_tracker_identity
+from apps.monolith.monitoring.diagnostics import TrackerIdentityView
 
 from . import health, session_views
 
@@ -17,7 +17,7 @@ urlpatterns = [
     path("api/v1/companies/", include("apps.monolith.monitoring.urls")),
     path(
         "api/v1/tenants/<int:tenant_id>/tracker/whoami",
-        get_tracker_identity,
+        TrackerIdentityView.as_view(),
         name="tracker-whoami",
     ),
 ]

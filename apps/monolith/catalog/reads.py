@@ -1,11 +1,11 @@
 from dataclasses import dataclass
 from decimal import Decimal
 
-from django.db.models import FilteredRelation, Q, QuerySet
+from django.db.models import FilteredRelation, OuterRef, Q, QuerySet, Subquery
 
 from apps.tracker_contract.catalog import CatalogCode
 
-from .models import Company, Location, Membership
+from .models import Company, Location, LocationListing, Membership
 
 
 @dataclass(frozen=True)
@@ -17,6 +17,15 @@ class CompanyMembership:
 
 def member_companies(user_id: int) -> QuerySet[Company]:
     return Company.objects.filter(tenant__membership__user_id=user_id)
+
+
+def member_locations_with_listing(user_id: int) -> QuerySet[Location]:
+    place = LocationListing.objects.filter(
+        location_id=OuterRef("pk"), catalog_code=CatalogCode.FAKE_MAPS
+    ).values("external_place_id")
+    return Location.objects.filter(company__in=member_companies(user_id)).annotate(
+        fake_external_place_id=Subquery(place)
+    )
 
 
 def company_membership(user_id: int, company_id: int) -> CompanyMembership | None:

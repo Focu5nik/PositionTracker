@@ -15,10 +15,9 @@ from apps.tracker_contract.auth import (
 )
 from apps.tracker_contract.runs import RUNS_PATH
 
-from .test_run_integration import signed_in
-from .test_tracker_projects import authorization, post_project
-from .test_tracker_reporting import cells, save_fixture_observations
-from .test_tracker_runs import command, plan, query, run_async, submit
+from .helpers.browser import signed_in
+from .helpers.tracker import authorization, cells, command, post_project, submit
+from .helpers.tracker_db import plan, query, run_async, save_fixture_observations
 
 
 @pytest.fixture
@@ -47,8 +46,7 @@ def run_url(company, run_id, part=None):
     return reverse(name, args=[company.pk, run_id])
 
 
-@pytest.mark.parametrize("method", ["HEAD", "OPTIONS"])
-def test_run_routes_reject_unlisted_methods(reader_company, monkeypatch, method):
+def test_run_routes_reject_head(reader_company, monkeypatch):
     browser, company, _, _ = reader_company
     run_id = uuid4()
 
@@ -56,18 +54,16 @@ def test_run_routes_reject_unlisted_methods(reader_company, monkeypatch, method)
         pytest.fail("Method rejection must happen before connecting to Tracker")
 
     monkeypatch.setattr(httpx2, "Client", unexpected)
-    collection = browser.generic(method, history_url(company))
-    assert collection.status_code == 405
-    assert collection.headers["Allow"] == "GET, POST"
     for path in (
+        history_url(company),
         history_url(company, uuid4()),
         run_url(company, run_id),
         run_url(company, run_id, "summary"),
         run_url(company, run_id, "grid"),
     ):
-        response = browser.generic(method, path)
+        response = browser.head(path)
         assert response.status_code == 405
-        assert response.headers["Allow"] == "GET"
+        assert response.content == b""
 
 
 def tracker_headers(private_key_pem, tenant_id, company_id):

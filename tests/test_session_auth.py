@@ -6,6 +6,8 @@ from django.urls import reverse
 
 from apps.monolith.catalog.models import Company, Location, Membership, Tenant
 
+from .helpers.browser import issue_csrf, post_login
+
 pytestmark = pytest.mark.django_db
 
 
@@ -19,20 +21,6 @@ def account():
 @pytest.fixture
 def browser():
     return Client(enforce_csrf_checks=True, headers={"Host": "localhost"})
-
-
-def issue_csrf(browser):
-    response = browser.get(reverse("auth-csrf"))
-    assert response.status_code == 200
-    assert settings.CSRF_COOKIE_NAME in response.cookies
-    assert "no-store" in response.headers["Cache-Control"]
-    return response.json()["csrfToken"]
-
-
-def post_login(browser, credentials, **headers):
-    return browser.post(
-        reverse("auth-login"), credentials, content_type="application/json", **headers
-    )
 
 
 def test_login_rotates_csrf_and_session_allows_reading_until_logout(browser, account):

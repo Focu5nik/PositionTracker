@@ -5,6 +5,7 @@ import jwt
 import pytest
 from django.contrib.auth import get_user_model
 from django.urls import reverse
+from rest_framework.authentication import SessionAuthentication
 
 from apps.monolith.catalog.models import Membership, Tenant
 from apps.monolith.integrations.tracker import client as tracker_client
@@ -140,11 +141,36 @@ def test_foreign_missing_and_revoked_memberships_are_indistinguishable(
     assert issuer.call_count == 1
 
 
-def test_disabled_route_is_hidden_before_authentication(client, upstream, settings):
+def test_disabled_route_is_hidden_before_authentication(
+    client, upstream, settings, monkeypatch, django_assert_num_queries
+):
     settings.TRACKER_ENABLE_DEV_WHOAMI = False
 
-    assert client.get(whoami_url(1)).status_code == 404
+    def unexpected(*args):
+        pytest.fail("Disabled diagnostic attempted authentication")
+
+    monkeypatch.setattr(SessionAuthentication, "authenticate", unexpected)
+    with django_assert_num_queries(0):
+        response = client.get(whoami_url(1), headers={"Accept": "text/html"})
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Not found."}
+    assert "no-store" in response.headers["Cache-Control"]
     assert upstream.call_count == 0
+
+
+def test_identity_keeps_safe_methods_and_json(client, membership, upstream):
+    url = whoami_url(membership.tenant_id)
+    upstream.return_value = tracker_response(membership.tenant_id)
+    head = client.head(url)
+    assert head.status_code == 200
+    assert head.content == b""
+    assert head.headers["Content-Type"] == "application/json"
+    assert "no-store" in head.headers["Cache-Control"]
+    options = client.options(url)
+    assert options.status_code == 200
+    assert set(options.headers["Allow"].split(", ")) == {"GET", "HEAD", "OPTIONS"}
+    assert client.post(url).status_code == 405
+    assert upstream.call_count == 1
 
 
 def test_no_request_leaves_django_if_signing_key_is_missing(

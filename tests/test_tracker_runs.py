@@ -14,17 +14,21 @@ from sqlalchemy.orm import Session
 
 from apps.tracker.src.tracker.core.db import database_url
 from apps.tracker.src.tracker.grids.service import GridKey, ensure_grid
-from apps.tracker.src.tracker.jobs.planning.service import plan_run
 from apps.tracker.src.tracker.projects import repository
 from apps.tracker.src.tracker.projects.runs.finalization import finalize_one
 from apps.tracker.src.tracker.projects.runs.router import RUNS_PATH
 from apps.tracker_contract.auth import PROJECTS_READ_SCOPE, RUNS_WRITE_SCOPE
-from apps.tracker_contract.catalog import CatalogCode
 from apps.tracker_contract.runs import INTERNAL_RUNS_PATH
 
-from .test_tracker_projects import authorization, post_project
-
-CATALOGS = [code.value for code in CatalogCode]
+from .helpers.tracker import (
+    CATALOGS,
+    authorization,
+    command,
+    get_run,
+    post_project,
+    submit,
+)
+from .helpers.tracker_db import counts, plan, query, run_async
 
 
 @pytest.fixture
@@ -40,67 +44,6 @@ def projects(database_client, project_headers, project_payload):
         )[0]
         for code in CATALOGS
     }
-
-
-def command(catalogs=None):
-    catalogs = CATALOGS if catalogs is None else catalogs
-    return {
-        "scheduled_at": "2026-11-26T06:00:00Z",
-        "catalogs": catalogs,
-        "locations": [
-            {
-                "location_id": location_id,
-                "latitude": f"55.{location_id:06}",
-                "longitude": "37.617600",
-                "listings": {code: f"{code}_{location_id}" for code in catalogs},
-            }
-            for location_id in [101, 102, 103]
-        ],
-    }
-
-
-def submit(client, headers, data, key="manual-1"):
-    return client.post(
-        INTERNAL_RUNS_PATH, json=data, headers=headers | {"Idempotency-Key": key}
-    )
-
-
-def get_run(client, headers, receipt):
-    response = client.get(f"{RUNS_PATH}/{receipt['run_id']}", headers=headers)
-    assert response.status_code == 200, response.text
-    return response.json()
-
-
-def query(schema, sql, params=None):
-    _, engine, _ = schema
-    with engine.begin() as connection:
-        result = connection.execute(text(sql), params or {})
-        return result.mappings().all() if result.returns_rows else None
-
-
-def counts(schema):
-    with schema[1].connect() as connection:
-        return tuple(
-            connection.execute(text(f"SELECT count(*) FROM {table}")).scalar_one()
-            for table in ("tracking_runs", "location_grids", "geo_points", "check_jobs")
-        )
-
-
-def run_async(coroutine):
-    return asyncio.run(coroutine, loop_factory=asyncio.SelectorEventLoop)
-
-
-async def plan(*run_ids):
-    engine = create_async_engine(database_url(), hide_parameters=True)
-
-    async def run_one(run_id):
-        async with async_sessionmaker(engine)() as session:
-            return await plan_run(session, UUID(run_id))
-
-    try:
-        return await asyncio.gather(*(run_one(run_id) for run_id in run_ids))
-    finally:
-        await engine.dispose()
 
 
 @pytest.mark.parametrize("catalogs", [["fake_maps"], CATALOGS])

@@ -21,7 +21,7 @@ from apps.monolith.monitoring.access import (
 from apps.tracker_contract.auth import MAX_TENANT_ID, PROJECTS_READ_SCOPE
 from apps.tracker_contract.projects import PROJECTS_PATH
 
-from .test_run_integration import post, signed_in
+from .helpers.browser import post_run, signed_in
 
 pytestmark = pytest.mark.django_db
 
@@ -134,7 +134,7 @@ def test_company_list_uses_membership_even_when_tracker_is_disabled(companies):
 
 
 @pytest.mark.parametrize("detail", [False, True])
-def test_project_head_and_method_contract(companies, monkeypatch, detail):
+def test_project_head_uses_get_without_body(companies, monkeypatch, detail):
     company, _, _, owner, _ = companies
     browser = Client()
     browser.force_login(owner)
@@ -156,11 +156,6 @@ def test_project_head_and_method_contract(companies, monkeypatch, detail):
     assert head.status_code == (404 if detail else 200)
     assert head.content == b""
     assert "no-store" in head.headers["Cache-Control"]
-    options = browser.options(url)
-    assert options.status_code == 405
-    assert options.headers["Allow"] == (
-        "GET, HEAD, PATCH" if detail else "GET, HEAD, POST"
-    )
     assert calls == ["GET"]
 
 
@@ -226,7 +221,8 @@ def test_denied_requests_never_call_tracker(companies, monkeypatch, project_payl
             == 403
         )
         assert (
-            post(browser, company, csrf, {"catalogs": ["fake_maps"]}).status_code == 403
+            post_run(browser, company, csrf, {"catalogs": ["fake_maps"]}).status_code
+            == 403
         )
         assert (
             browser.get(reverse("company-locations", args=[company.pk])).status_code

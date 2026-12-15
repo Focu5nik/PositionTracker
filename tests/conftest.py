@@ -121,7 +121,7 @@ def tracker_over_http(schema, public_key_pem):
 
 @pytest.fixture
 def project_headers(private_key_pem):
-    from tests.test_tracker_projects import authorization
+    from tests.helpers.tracker import authorization
 
     return authorization(
         private_key_pem, "tracker:projects:read", "tracker:projects:write"

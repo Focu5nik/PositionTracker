@@ -310,6 +310,9 @@ def test_fake_place_id_is_unique_within_a_company(locations):
 def test_read_returns_null_without_legacy_catalog_listing(reader, locations):
     own, _ = locations
     own.listings.all().delete()
+    LocationListing.objects.create(
+        location=own, catalog_code="fake_directory", external_place_id="other-card"
+    )
     assert reader.get(location_url(own.pk)).json()["fake_external_place_id"] is None
 
 

@@ -9,7 +9,6 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from apps.monolith.integrations.tracker.tokens import issue_tracker_token
 from apps.tracker.src.tracker.projects import PROJECTS_PATH
 from apps.tracker.src.tracker.projects.runs import RUNS_PATH
 from apps.tracker_contract.auth import (
@@ -19,15 +18,7 @@ from apps.tracker_contract.auth import (
 )
 from apps.tracker_contract.runs import INTERNAL_RUNS_PATH
 
-
-def authorization(private_key_pem, *scopes, tenant_id=1, company_id=42):
-    token = issue_tracker_token(
-        tenant_id=tenant_id,
-        company_id=company_id,
-        scopes=list(scopes),
-        private_key_pem=private_key_pem,
-    )
-    return {"Authorization": f"Bearer {token}"}
+from .helpers.tracker import authorization, post_project
 
 
 @pytest.fixture
@@ -142,12 +133,6 @@ def test_invalid_signed_company_id_is_unauthorized(
         PROJECTS_PATH, headers={"Authorization": f"Bearer {token}"}
     )
     assert response.status_code == 401
-
-
-def post_project(client, headers, payload):
-    response = client.post(PROJECTS_PATH, json=payload, headers=headers)
-    assert response.status_code == 201, response.text
-    return response.headers["Location"], response.json()
 
 
 @pytest.mark.parametrize(("other_tenant", "other_company"), [(2, 42), (1, 43)])
