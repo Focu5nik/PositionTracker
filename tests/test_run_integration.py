@@ -55,6 +55,93 @@ def post(browser, company, csrf, payload, key="browser-1"):
     )
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("method", "path", "upstream_status", "status", "detail"),
+    [
+        (
+            "POST",
+            "tracking-projects",
+            409,
+            409,
+            "A project already exists for this company and catalog.",
+        ),
+        ("PATCH", "tracking-projects/{id}", 409, 409, "Project version conflict."),
+        (
+            "POST",
+            "tracking-runs",
+            409,
+            409,
+            "Idempotency key already used with different catalogs.",
+        ),
+        (
+            "POST",
+            "tracking-runs",
+            404,
+            404,
+            "A selected catalog has no Tracker project.",
+        ),
+        ("GET", "tracking-runs/{id}", 404, 404, "Resource not found."),
+        ("PATCH", "tracking-projects/{id}", 404, 404, "Project not found."),
+        ("POST", "tracking-projects", 422, 422, "Invalid project settings."),
+        ("PATCH", "tracking-projects/{id}", 422, 422, "Invalid project settings."),
+        ("GET", "tracking-runs", 422, 422, "Invalid history pagination."),
+        ("GET", "tracking-projects/{id}/runs", 422, 422, "Invalid history pagination."),
+        ("GET", "tracking-runs/{id}/grid", 422, 502, "Tracker request failed."),
+        ("POST", "tracking-runs", 422, 502, "Tracker request failed."),
+        ("GET", "tracking-projects", 409, 502, "Tracker request failed."),
+    ],
+)
+def test_tracker_errors_depend_on_operation(
+    owner_branch,
+    monkeypatch,
+    project_payload,
+    method,
+    path,
+    upstream_status,
+    status,
+    detail,
+):
+    owner, company, _ = owner_branch
+    browser, csrf = signed_in(owner)
+    calls = []
+
+    def reject(self, request, **kwargs):
+        calls.append(request.method)
+        return httpx2.Response(
+            upstream_status,
+            json={"detail": "private upstream details", "current_version": 2**63 - 1},
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx2.Client, "send", reject)
+    url = f"/api/v1/companies/{company.pk}/{path.format(id=uuid4())}"
+    if method == "GET":
+        response = browser.get(url)
+    elif path == "tracking-runs":
+        response = post(browser, company, csrf, {"catalogs": ["fake_maps"]})
+    else:
+        payload = (
+            project_payload
+            if method == "POST"
+            else {"config_version": 1, "keywords": ["tea"]}
+        )
+        response = browser.generic(
+            method,
+            url,
+            json.dumps(payload),
+            content_type="application/json",
+            headers={"X-CSRFToken": csrf},
+        )
+    expected = {"detail": detail}
+    if method == "PATCH" and status == 409:
+        expected["current_version"] = 2**63 - 1
+    assert calls == [method]
+    assert response.status_code == status
+    assert response.json() == expected
+    assert "no-store" in response.headers["Cache-Control"]
+
+
 @pytest.mark.django_db(transaction=True)
 def test_retry_posts_exact_command_and_never_logs_secrets(
     owner_branch, monkeypatch, rsa_key, caplog

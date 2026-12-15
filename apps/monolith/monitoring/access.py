@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from django.http import HttpRequest, JsonResponse
+from django.contrib.auth.models import AnonymousUser, User
 
 from apps.monolith.catalog.reads import company_membership
 from apps.tracker_contract.auth import MAX_TENANT_ID
@@ -12,18 +12,30 @@ class TrackingCompany:
     tenant_id: int
 
 
+class AuthenticationRequired(Exception):
+    pass
+
+
+class CompanyNotFound(Exception):
+    pass
+
+
+class TrackerDisabled(Exception):
+    pass
+
+
 def get_tracking_company(
-    request: HttpRequest, company_id: int, *, write: bool
-) -> TrackingCompany | JsonResponse:
-    if not request.user.is_authenticated:
-        return JsonResponse({"detail": "Authentication required."}, status=403)
+    user: User | AnonymousUser, company_id: int, *, write: bool
+) -> TrackingCompany:
+    if not user.is_authenticated:
+        raise AuthenticationRequired
     if not 0 < company_id <= MAX_TENANT_ID:
-        return JsonResponse({"detail": "Company not found."}, status=404)
-    membership = company_membership(request.user.pk, company_id)
+        raise CompanyNotFound
+    membership = company_membership(user.pk, company_id)
     if membership is None:
-        return JsonResponse({"detail": "Company not found."}, status=404)
+        raise CompanyNotFound
     if not membership.tracker_enabled:
-        return JsonResponse({"detail": "Tracker is disabled."}, status=403)
+        raise TrackerDisabled
     if write and not membership.is_owner:
-        return JsonResponse({"detail": "Company not found."}, status=404)
+        raise CompanyNotFound
     return TrackingCompany(company_id, membership.tenant_id)

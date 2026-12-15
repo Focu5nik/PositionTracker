@@ -4,11 +4,11 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
 
 from apps.monolith.catalog.reads import is_tenant_member
+from apps.monolith.monitoring.api import error_response
 from apps.tracker_contract.auth import MAX_TENANT_ID
 
 from .client import TrackerClient
-from .responses import tracker_error_response
-from .transport import TrackerError
+from .exceptions import TrackerError
 
 
 @never_cache
@@ -25,5 +25,5 @@ def get_tracker_identity(request: HttpRequest, tenant_id: int) -> JsonResponse:
     try:
         identity = TrackerClient(tenant_id).get_identity()
     except TrackerError as error:
-        return tracker_error_response(error)
+        return error_response(error)
     return JsonResponse(identity.model_dump())

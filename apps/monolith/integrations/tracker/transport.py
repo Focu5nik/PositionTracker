@@ -2,19 +2,7 @@ import httpx2
 
 from apps.tracker_contract.runs import IDEMPOTENCY_HEADER
 
-
-class TrackerError(Exception):
-    pass
-
-
-class TrackerTimeout(TrackerError):
-    pass
-
-
-class TrackerStatusError(TrackerError):
-    def __init__(self, response: httpx2.Response) -> None:
-        super().__init__("Unexpected Tracker HTTP status")
-        self.response = response
+from .exceptions import TrackerError, TrackerTimeout
 
 
 def request_tracker(
@@ -23,7 +11,6 @@ def request_tracker(
     *,
     token: str,
     method: str,
-    expected_status: int | None,
     retry_on_timeout: bool,
     body: bytes | None = None,
     params: dict[str, str] | None = None,
@@ -49,13 +36,8 @@ def request_tracker(
                 response = client.request(
                     method, url, headers=headers, content=body, params=params
                 )
-        response.raise_for_status()
     except httpx2.TimeoutException:
         raise TrackerTimeout from None
-    except httpx2.HTTPStatusError as exc:
-        raise TrackerStatusError(exc.response) from None
     except httpx2.HTTPError, httpx2.InvalidURL:
         raise TrackerError("Tracker request failed") from None
-    if expected_status is not None and response.status_code != expected_status:
-        raise TrackerError("Unexpected Tracker response status")
     return response

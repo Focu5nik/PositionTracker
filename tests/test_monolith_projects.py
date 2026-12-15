@@ -6,11 +6,19 @@ from uuid import uuid4
 import httpx2
 import jwt
 import pytest
+from django.contrib.auth.models import AnonymousUser
 from django.test import Client
 from django.urls import reverse
 
 from apps.monolith.catalog.models import Company, Membership, Tenant
-from apps.tracker_contract.auth import PROJECTS_READ_SCOPE
+from apps.monolith.monitoring.access import (
+    AuthenticationRequired,
+    CompanyNotFound,
+    TrackerDisabled,
+    TrackingCompany,
+    get_tracking_company,
+)
+from apps.tracker_contract.auth import MAX_TENANT_ID, PROJECTS_READ_SCOPE
 from apps.tracker_contract.projects import PROJECTS_PATH
 
 from .test_run_integration import post, signed_in
@@ -48,6 +56,64 @@ def write(browser, method, url, payload, csrf):
         content_type="application/json",
         headers={"X-CSRFToken": csrf},
     )
+
+
+def test_access_queries_membership_once_per_operation(
+    companies, django_assert_num_queries
+):
+    company, _, foreign, owner, viewer = companies
+    expected = TrackingCompany(company.pk, company.tenant_id)
+    with django_assert_num_queries(1):
+        assert get_tracking_company(owner, company.pk, write=True) == expected
+    with django_assert_num_queries(1):
+        assert get_tracking_company(viewer, company.pk, write=False) == expected
+    with django_assert_num_queries(1), pytest.raises(CompanyNotFound):
+        get_tracking_company(viewer, company.pk, write=True)
+    with django_assert_num_queries(1), pytest.raises(CompanyNotFound):
+        get_tracking_company(owner, foreign.pk, write=False)
+
+    Tenant.objects.filter(pk=company.tenant_id).update(tracker_enabled=False)
+    with django_assert_num_queries(1), pytest.raises(TrackerDisabled):
+        get_tracking_company(viewer, company.pk, write=True)
+
+
+def test_access_rejects_anonymous_and_invalid_ids_before_query(
+    companies, django_assert_num_queries
+):
+    company, _, _, owner, _ = companies
+    with django_assert_num_queries(0):
+        with pytest.raises(AuthenticationRequired):
+            get_tracking_company(AnonymousUser(), company.pk, write=False)
+        for invalid in (0, MAX_TENANT_ID + 1):
+            with pytest.raises(CompanyNotFound):
+                get_tracking_company(owner, invalid, write=True)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"{",
+        b"[]",
+        b"{}",
+        b'{"current_version":true}',
+        b'{"current_version":"2"}',
+        b'{"current_version":0}',
+        b'{"current_version":9223372036854775808}',
+    ],
+)
+def test_malformed_patch_conflict_is_a_gateway_error(companies, monkeypatch, content):
+    company, _, _, owner, _ = companies
+    browser, csrf = signed_in(owner)
+
+    def conflict(self, request, **kwargs):
+        return httpx2.Response(409, content=content, request=request)
+
+    monkeypatch.setattr(httpx2.Client, "send", conflict)
+    response = write(
+        browser, "PATCH", project_url(company, uuid4()), {"config_version": 1}, csrf
+    )
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Tracker request failed."}
 
 
 def test_company_list_uses_membership_even_when_tracker_is_disabled(companies):
