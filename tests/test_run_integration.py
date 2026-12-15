@@ -16,11 +16,8 @@ from apps.monolith.catalog.models import (
     Membership,
     Tenant,
 )
-from apps.tracker_contract import (
-    INTERNAL_RUNS_PATH,
-    PROJECTS_READ_SCOPE,
-    RUNS_WRITE_SCOPE,
-)
+from apps.tracker_contract.auth import PROJECTS_READ_SCOPE, RUNS_WRITE_SCOPE
+from apps.tracker_contract.runs import INTERNAL_RUNS_PATH
 
 from .test_tracker_projects import authorization, post_project
 from .test_tracker_runs import CATALOGS, counts, get_run
@@ -129,7 +126,9 @@ def test_only_session_owner_can_send_valid_selection(
     def fail(*args, **kwargs):
         pytest.fail("Invalid request reached Tracker")
 
-    monkeypatch.setattr("apps.monolith.catalog.run_views.submit_tracking_runs", fail)
+    monkeypatch.setattr(
+        "apps.monolith.monitoring.runs.service.TrackerClient.submit_runs", fail
+    )
     browser, csrf = signed_in(owner)
     payload = {"catalogs": ["fake_maps"]}
     assert post(browser, company, "", payload).status_code == 403

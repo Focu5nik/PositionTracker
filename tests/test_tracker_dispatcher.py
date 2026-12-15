@@ -6,7 +6,7 @@ import pytest
 
 from apps.tracker.src.tracker.check_delivery import dispatcher
 from apps.tracker.src.tracker.projects.runs.policy import CatalogCapacity, QueueClass
-from apps.tracker_contract import CatalogCode
+from apps.tracker_contract.catalog import CatalogCode
 
 from .test_tracker_runs import run_async
 
@@ -21,7 +21,9 @@ CAPACITY = CatalogCapacity(small=3, bulk=2)
         ([0, 0, 3, 0, 6, 0], {SMALL}, [(SMALL, 3), (BULK, 2)] * 3),
     ],
 )
-def test_catalog_alternates_and_only_refills_when_a_batch_fits(monkeypatch, depths, active, expected):
+def test_catalog_alternates_and_only_refills_when_a_batch_fits(
+    monkeypatch, depths, active, expected
+):
     turns, batches, waits = [], [], []
 
     async def drive():
@@ -49,7 +51,9 @@ def test_catalog_alternates_and_only_refills_when_a_batch_fits(monkeypatch, dept
         monkeypatch.setattr(dispatcher, "connect_publisher", connect)
         monkeypatch.setattr(dispatcher, "dispatch_batch", dispatch)
         monkeypatch.setattr(dispatcher, "wait_or_stop", wait)
-        await dispatcher.dispatch_catalog(None, CatalogCode.FAKE_MAPS, CAPACITY, stopping)
+        await dispatcher.dispatch_catalog(
+            None, CatalogCode.FAKE_MAPS, CAPACITY, stopping
+        )
 
     run_async(drive())
     assert turns == [SMALL, BULK] * (len(depths) // 2)
@@ -94,9 +98,15 @@ def test_catalogs_keep_dispatching_and_finish_inflight_batches_on_stop(monkeypat
 
         monkeypatch.setattr(dispatcher, "connect_publisher", connect)
         monkeypatch.setattr(dispatcher, "dispatch_batch", dispatch)
-        await asyncio.wait_for(asyncio.gather(*(
-            dispatcher.dispatch_catalog(None, catalog, CAPACITY, stopping) for catalog in CatalogCode
-        )), timeout=2)
+        await asyncio.wait_for(
+            asyncio.gather(
+                *(
+                    dispatcher.dispatch_catalog(None, catalog, CAPACITY, stopping)
+                    for catalog in CatalogCode
+                )
+            ),
+            timeout=2,
+        )
         assert connections == completed == set(CatalogCode)
 
     run_async(drive())
@@ -126,7 +136,9 @@ def test_catalog_reconnects_after_poll_failure_and_switches_class(monkeypatch):
 
         monkeypatch.setattr(dispatcher, "connect_publisher", connect)
         monkeypatch.setattr(dispatcher, "wait_or_stop", wait)
-        await dispatcher.dispatch_catalog(None, CatalogCode.FAKE_MAPS, CAPACITY, stopping)
+        await dispatcher.dispatch_catalog(
+            None, CatalogCode.FAKE_MAPS, CAPACITY, stopping
+        )
         assert connections == 2
         assert turns == [SMALL, BULK]
         assert waits == [1]

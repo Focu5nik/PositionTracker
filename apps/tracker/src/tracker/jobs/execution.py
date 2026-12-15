@@ -7,7 +7,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from apps.tracker_contract import CatalogCode
+from apps.tracker_contract.catalog import CatalogCode
 
 from ..grids.service import read_point_coordinates
 from ..projects.runs import read_run_check_inputs

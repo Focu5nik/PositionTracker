@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.exc import OperationalError, TimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.tracker_contract import INTERNAL_API_PREFIX, WHOAMI_SCOPE, Identity
+from apps.tracker_contract.auth import INTERNAL_API_PREFIX, WHOAMI_SCOPE, Identity
 
 from ..core.auth import ServicePrincipal, require_scope
 from ..core.db import get_db

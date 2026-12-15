@@ -3,7 +3,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, router, transaction
 
-from apps.tracker_contract import CatalogCode
+from apps.tracker_contract.catalog import CatalogCode
 
 
 class Tenant(models.Model):

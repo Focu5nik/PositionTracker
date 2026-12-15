@@ -73,8 +73,8 @@ docker compose exec -T monolith python -m apps.monolith.manage shell -c "from ap
 import os
 from urllib.request import Request, urlopen
 
-from apps.monolith.tracker_tokens import issue_tracker_token
-from apps.tracker_contract import WHOAMI_SCOPE
+from apps.monolith.integrations.tracker.tokens import issue_tracker_token
+from apps.tracker_contract.auth import WHOAMI_SCOPE
 
 token = issue_tracker_token(
     tenant_id=7,
@@ -156,8 +156,9 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "apps.monolith.config.settings")
 django.setup()
 
 from apps.monolith.catalog.models import Membership
-from apps.monolith.tracker_tokens import issue_tracker_token
-from apps.tracker_contract import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE, CatalogCode
+from apps.monolith.integrations.tracker.tokens import issue_tracker_token
+from apps.tracker_contract.auth import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE
+from apps.tracker_contract.catalog import CatalogCode
 
 owner = Membership.objects.get(user__username="demo-owner", role="owner")
 company = owner.tenant.company_set.get(name="Coffee Demo")
@@ -303,6 +304,8 @@ docker compose exec monolith python -m apps.monolith.manage createsuperuser
 Админка доступна на [localhost:8000/admin/](http://localhost:8000/admin/). Для входа используй администратора, созданного через `createsuperuser`. Демо-пользователи имеют доступ к каталогу через API. Админка использует права сотрудников Django на модели.
 
 ## Чтение филиалов в браузере
+
+Список и карточка филиала требуют сессии Django. Запрос только с Basic Auth вернёт `403` даже с верным паролем. В браузере используй **Log in** в Browsable API. Для скриптов замени Basic Auth на [вход с сохранением cookie](#чтение-филиалов-из-powershell).
 
 1. Открой `http://localhost:8000/api/v1/companies/<id>/locations`, подставив ID компании из `seed_demo`.
 2. Нажми **Log in** справа сверху. Войди как `demo-owner` или `demo-viewer`. DRF вернёт тебя на страницу списка и покажет HTTP-статус и тело ответа.

@@ -6,7 +6,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
-from apps.tracker_contract import (
+from apps.tracker_contract.auth import (
     DEV_ISSUER,
     MAX_TENANT_ID,
     MIN_RSA_KEY_BITS,

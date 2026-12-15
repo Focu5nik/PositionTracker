@@ -10,7 +10,8 @@ from django.test import Client
 from django.urls import reverse
 
 from apps.monolith.catalog.models import Company, Membership, Tenant
-from apps.tracker_contract import PROJECTS_PATH, PROJECTS_READ_SCOPE
+from apps.tracker_contract.auth import PROJECTS_READ_SCOPE
+from apps.tracker_contract.projects import PROJECTS_PATH
 
 from .test_run_integration import post, signed_in
 
@@ -64,6 +65,37 @@ def test_company_list_uses_membership_even_when_tracker_is_disabled(companies):
     assert "no-store" in response.headers["Cache-Control"]
     Membership.objects.filter(user=viewer).delete()
     assert browser.get(url).json() == []
+
+
+@pytest.mark.parametrize("detail", [False, True])
+def test_project_head_and_method_contract(companies, monkeypatch, detail):
+    company, _, _, owner, _ = companies
+    browser = Client()
+    browser.force_login(owner)
+    url = project_url(company, uuid4() if detail else None)
+    calls = []
+
+    def handle(request):
+        calls.append(request.method)
+        return httpx2.Response(404 if detail else 200, json=[])
+
+    make_client = httpx2.Client
+    monkeypatch.setattr(
+        httpx2,
+        "Client",
+        lambda **kwargs: make_client(transport=httpx2.MockTransport(handle), **kwargs),
+    )
+
+    head = browser.head(url)
+    assert head.status_code == (404 if detail else 200)
+    assert head.content == b""
+    assert "no-store" in head.headers["Cache-Control"]
+    options = browser.options(url)
+    assert options.status_code == 405
+    assert options.headers["Allow"] == (
+        "GET, HEAD, PATCH" if detail else "GET, HEAD, POST"
+    )
+    assert calls == ["GET"]
 
 
 def test_denied_requests_never_call_tracker(companies, monkeypatch, project_payload):
@@ -195,19 +227,26 @@ def test_project_proxy_checks_tokens_and_response_company(
         assert claims["tenant_id"] == company.tenant_id
         assert claims["company_id"] == company.pk
         assert claims["scopes"] == [PROJECTS_READ_SCOPE]
-        return httpx2.Response(200, json=[project])
+        return httpx2.Response(200, json=projects)
 
     monkeypatch.setattr(
         httpx2,
         "Client",
         lambda **kwargs: client_class(transport=httpx2.MockTransport(handle), **kwargs),
     )
-    assert browser.get(project_url(company)).json() == [project]
+    url = project_url(company)
+    projects = []
+    assert browser.get(url).json() == []
+    projects.append(project)
+    assert browser.get(url).json() == [project]
+    head = browser.head(url)
+    assert head.status_code == 200
+    assert head.content == b""
     project["company_id"] = sibling.pk
-    assert browser.get(project_url(company)).status_code == 404
+    assert browser.get(url).status_code == 404
     project["company_id"] = company.pk
     project["config_version"] = "1"
-    assert browser.get(project_url(company)).status_code == 502
+    assert browser.get(url).status_code == 502
 
 
 @pytest.mark.django_db(transaction=True)

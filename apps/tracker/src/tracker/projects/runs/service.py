@@ -5,14 +5,17 @@ from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.tracker_contract import (
-    CatalogCode,
+from apps.tracker_contract.catalog import CatalogCode
+from apps.tracker_contract.runs import (
     RunBatchReceipt,
     RunCommand,
+    RunConfig,
+    RunKeyword,
+    RunLocationRead,
+    RunRead,
     RunReceipt,
     RunStatus,
 )
-from apps.tracker_read_contract import RunConfig, RunKeyword, RunLocationRead, RunRead
 
 from ...grids.service import GridKey, ensure_grid
 from .. import repository as projects
@@ -35,7 +38,7 @@ def receipt(run: TrackingRun, catalog: str, version: int) -> RunReceipt:
     )
 
 
-async def start_runs(
+async def accept_runs(
     session: AsyncSession,
     tenant_id: int,
     company_id: int,

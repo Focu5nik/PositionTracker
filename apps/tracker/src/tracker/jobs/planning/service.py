@@ -5,7 +5,7 @@ from sqlalchemy import func, literal, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.tracker_contract import RunStatus
+from apps.tracker_contract.runs import RunStatus
 
 from ...projects.runs import planning
 from ..models import CheckJob
@@ -31,9 +31,7 @@ async def plan_run(session: AsyncSession, run_id: UUID) -> PlanResult:
     async with session.begin():
         run = await planning.lock_run(session, run_id)
         if run.status != "PENDING":
-            return PlanResult(
-                run_id, run.status, await count_checks(session, run_id)
-            )
+            return PlanResult(run_id, run.status, await count_checks(session, run_id))
 
         inputs = planning.check_inputs_query(run).add_columns(
             func.gen_random_uuid(),

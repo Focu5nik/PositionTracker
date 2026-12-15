@@ -8,7 +8,7 @@ from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from apps.tracker_contract import MIN_RSA_KEY_BITS
+from apps.tracker_contract.auth import MIN_RSA_KEY_BITS
 
 from .core.db import database_url
 from .core.errors import register_error_handlers

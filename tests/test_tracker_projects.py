@@ -9,15 +9,15 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from apps.monolith.tracker_tokens import issue_tracker_token
+from apps.monolith.integrations.tracker.tokens import issue_tracker_token
 from apps.tracker.src.tracker.projects import PROJECTS_PATH
 from apps.tracker.src.tracker.projects.runs import RUNS_PATH
-from apps.tracker_contract import (
-    INTERNAL_RUNS_PATH,
+from apps.tracker_contract.auth import (
     PROJECTS_READ_SCOPE,
     PROJECTS_WRITE_SCOPE,
     RUNS_WRITE_SCOPE,
 )
+from apps.tracker_contract.runs import INTERNAL_RUNS_PATH
 
 
 def authorization(private_key_pem, *scopes, tenant_id=1, company_id=42):

@@ -5,7 +5,7 @@ from uuid import UUID
 from sqlalchemy import Select, select, true, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.tracker_read_contract import (
+from apps.tracker_contract.runs import (
     CompanyRunHistoryItem,
     CompanyRunHistoryPage,
     RunHistoryItem,

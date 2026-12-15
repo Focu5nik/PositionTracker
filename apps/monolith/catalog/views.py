@@ -3,16 +3,14 @@ from __future__ import annotations
 from django.db.models import OuterRef, QuerySet, Subquery
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
-from rest_framework.authentication import BasicAuthentication, SessionAuthentication
 from rest_framework.generics import GenericAPIView, ListAPIView, RetrieveAPIView
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.renderers import BrowsableAPIRenderer, JSONRenderer
 from rest_framework.serializers import CharField, ModelSerializer
 
-from apps.tracker_contract import CatalogCode
+from apps.tracker_contract.catalog import CatalogCode
 
 from .models import Company, Location, LocationListing, Membership
-from .tracker_access import member_companies
+from .reads import member_companies
 
 
 class CompanySerializer(ModelSerializer):
@@ -24,8 +22,6 @@ class CompanySerializer(ModelSerializer):
 
 @method_decorator(never_cache, name="dispatch")
 class CompanyList(ListAPIView):
-    authentication_classes = (SessionAuthentication,)
-    permission_classes = (IsAuthenticated,)
     renderer_classes = (JSONRenderer, BrowsableAPIRenderer)
     serializer_class = CompanySerializer
 
@@ -52,8 +48,6 @@ class LocationSerializer(ModelSerializer):
 
 
 class LocationReadView(GenericAPIView):
-    authentication_classes = (SessionAuthentication, BasicAuthentication)
-    permission_classes = (IsAuthenticated,)
     renderer_classes = (JSONRenderer, BrowsableAPIRenderer)
     serializer_class = LocationSerializer
 

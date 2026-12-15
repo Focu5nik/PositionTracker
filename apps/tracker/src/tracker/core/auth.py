@@ -7,12 +7,8 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, StringConstraints, ValidationError
 
-from apps.tracker_contract import (
-    DEV_ISSUER,
-    SIGNING_ALGORITHM,
-    TRACKER_AUDIENCE,
-    CatalogId,
-)
+from apps.tracker_contract.auth import DEV_ISSUER, SIGNING_ALGORITHM, TRACKER_AUDIENCE
+from apps.tracker_contract.catalog import CatalogId
 
 bearer = HTTPBearer(auto_error=False)
 NonBlankString = Annotated[str, StringConstraints(pattern=r"\S")]

@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from apps.tracker_read_contract import PositionOutcome as PositionOutcome
+from apps.tracker_contract.reporting import PositionOutcome as PositionOutcome
 
 from ..providers.contract import SearchResult
 

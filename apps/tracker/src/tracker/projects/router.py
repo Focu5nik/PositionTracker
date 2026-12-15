@@ -13,7 +13,8 @@ from fastapi import (
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.tracker_contract import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE, ProjectRead
+from apps.tracker_contract.auth import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE
+from apps.tracker_contract.projects import ProjectRead
 
 from ..core.auth import CompanyPrincipal, require_company_scope
 from ..core.db import get_db

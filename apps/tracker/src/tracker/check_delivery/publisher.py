@@ -8,7 +8,7 @@ from aio_pika.abc import AbstractChannel
 from aio_pika.exceptions import AMQPError
 from pamqp.commands import Basic
 
-from apps.tracker_contract import CatalogCode
+from apps.tracker_contract.catalog import CatalogCode
 
 from ..jobs.outbox import DeliveryCommand, DeliveryRoute
 from ..projects.runs.policy import QueueClass
@@ -40,7 +40,8 @@ class CheckPublisher:
 
         task_id = str(uuid4())
         task = app.amqp.create_task_message(
-            task_id, TASK_NAME,
+            task_id,
+            TASK_NAME,
             args=[str(command.check_id), command.attempt_no, command.delivery_no],
             ignore_result=True,
         )
@@ -65,12 +66,20 @@ class CheckPublisher:
 async def connect_publisher(catalog: CatalogCode) -> AsyncGenerator[CheckPublisher]:
     from .celery_app import CHECK_QUEUE_ARGUMENTS, DEAD_QUEUE, broker_url, queue_name
 
-    async with await aio_pika.connect(broker_url("amqp"), timeout=BROKER_TIMEOUT) as connection:
-        async with connection.channel(publisher_confirms=True, on_return_raises=True) as channel:
-            await channel.declare_queue(DEAD_QUEUE, durable=True, timeout=BROKER_TIMEOUT)
+    async with await aio_pika.connect(
+        broker_url("amqp"), timeout=BROKER_TIMEOUT
+    ) as connection:
+        async with connection.channel(
+            publisher_confirms=True, on_return_raises=True
+        ) as channel:
+            await channel.declare_queue(
+                DEAD_QUEUE, durable=True, timeout=BROKER_TIMEOUT
+            )
             for queue_class in QueueClass:
                 await channel.declare_queue(
-                    queue_name(DeliveryRoute(catalog, queue_class)), durable=True,
-                    arguments=CHECK_QUEUE_ARGUMENTS, timeout=BROKER_TIMEOUT,
+                    queue_name(DeliveryRoute(catalog, queue_class)),
+                    durable=True,
+                    arguments=CHECK_QUEUE_ARGUMENTS,
+                    timeout=BROKER_TIMEOUT,
                 )
             yield CheckPublisher(channel)

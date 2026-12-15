@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 
-from apps.tracker_contract import PROJECTS_READ_SCOPE
+from apps.tracker_contract.auth import PROJECTS_READ_SCOPE
 
 from ..core.auth import require_scope
 from .geometry import build_grid

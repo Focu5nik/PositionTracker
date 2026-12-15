@@ -5,7 +5,7 @@ from sqlalchemy import CTE, SQLColumnExpression, func, literal, select, true
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.tracker_read_contract import (
+from apps.tracker_contract.reporting import (
     GridCell,
     GridPoint,
     KeywordResults,

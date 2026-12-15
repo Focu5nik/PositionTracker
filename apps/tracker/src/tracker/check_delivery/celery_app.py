@@ -5,7 +5,7 @@ from celery import Celery
 from kombu.entity import Queue
 from pamqp.common import FieldTable
 
-from apps.tracker_contract import CatalogCode
+from apps.tracker_contract.catalog import CatalogCode
 
 from ..jobs.outbox import DeliveryRoute
 from ..projects.runs.policy import QueueClass
@@ -13,7 +13,11 @@ from ..projects.runs.policy import QueueClass
 TASK_NAME = "tracker.check_position.v3"
 QUEUE_PREFIX = os.environ.get("TRACKER_CHECK_QUEUE_PREFIX", "tracking.v3")
 DEAD_QUEUE = f"{QUEUE_PREFIX}.dead"
-ROUTES = tuple(DeliveryRoute(catalog, queue_class) for catalog in CatalogCode for queue_class in QueueClass)
+ROUTES = tuple(
+    DeliveryRoute(catalog, queue_class)
+    for catalog in CatalogCode
+    for queue_class in QueueClass
+)
 CHECK_QUEUE_ARGUMENTS: FieldTable = {
     "x-queue-type": "quorum",
     "x-delivery-limit": 3,
@@ -42,8 +46,11 @@ app.conf.update(
     task_serializer="json",
     task_queues=[
         Queue(  # type: ignore[no-untyped-call]
-            queue_name(route), durable=True, queue_arguments=CHECK_QUEUE_ARGUMENTS,
-        ) for route in ROUTES
+            queue_name(route),
+            durable=True,
+            queue_arguments=CHECK_QUEUE_ARGUMENTS,
+        )
+        for route in ROUTES
     ],
     task_default_queue=queue_name(ROUTES[0]),
     task_create_missing_queues=False,

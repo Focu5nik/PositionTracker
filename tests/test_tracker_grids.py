@@ -1,10 +1,10 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from apps.monolith.tracker_tokens import issue_tracker_token
+from apps.monolith.integrations.tracker.tokens import issue_tracker_token
 from apps.tracker.src.tracker.core.db import get_db
 from apps.tracker.src.tracker.main import create_app
-from apps.tracker_contract import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE
+from apps.tracker_contract.auth import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE
 
 PREVIEW_PATH = "/api/v1/grids/preview"
 

@@ -13,12 +13,12 @@ from apps.tracker.src.tracker.providers.contract import (
     TemporaryProviderError,
 )
 from apps.tracker.src.tracker.providers.fake import FakeProvider
-from apps.tracker_contract import CatalogCode
+from apps.tracker_contract.catalog import CatalogCode
 
 FIXTURE = json.loads(
-    (Path(__file__).resolve().parents[1] / "fixtures" / "fake_provider_results.json").read_text(
-        encoding="utf-8"
-    )
+    (
+        Path(__file__).resolve().parents[1] / "fixtures" / "fake_provider_results.json"
+    ).read_text(encoding="utf-8")
 )
 OBSERVED_AT = datetime(2026, 11, 27, 9, tzinfo=UTC)
 
@@ -51,7 +51,9 @@ def test_provider_search_contract(provider_adapter, case):
     assert all(1 <= position <= request.top_n for position in positions)
     assert all(item.external_place_id for item in result.items)
     assert 0 <= result.complete_to_rank <= request.top_n
-    assert positions[:result.complete_to_rank] == list(range(1, result.complete_to_rank + 1))
+    assert positions[: result.complete_to_rank] == list(
+        range(1, result.complete_to_rank + 1)
+    )
     assert result.observed_at.utcoffset() is not None
     assert result.source_method
 
@@ -63,7 +65,9 @@ def test_fixture_ranking(case):
     result = provider.search(request)
     assert provider.search(request) == result
     assert result.complete_to_rank == case["complete_to_rank"]
-    assert [item.external_place_id for item in result.items] == case["ordered_place_ids"]
+    assert [item.external_place_id for item in result.items] == case[
+        "ordered_place_ids"
+    ]
     assert result.observed_at == OBSERVED_AT
     assert result.source_method == "fake_fixture"
     position = detect_position(result, request.target_place_id, request.top_n)
@@ -79,9 +83,9 @@ def test_fake_provider_truncates_window_and_can_simulate_one_scenario():
     provider = FakeProvider(temporary_failure_case="found_rank_2")
     with pytest.raises(TemporaryProviderError):
         provider.search(request)
-    assert provider.search(replace(request, catalog_code=CatalogCode.FAKE_DIRECTORY)).items[4] == (
-        SearchItem(request.target_place_id, 5)
-    )
+    assert provider.search(
+        replace(request, catalog_code=CatalogCode.FAKE_DIRECTORY)
+    ).items[4] == (SearchItem(request.target_place_id, 5))
 
 
 def test_ranking_uses_supplied_position_and_ignores_matches_outside_window():

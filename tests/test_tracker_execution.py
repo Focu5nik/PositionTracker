@@ -18,7 +18,7 @@ from apps.tracker.src.tracker.providers.contract import (
     SearchResult,
 )
 from apps.tracker.src.tracker.providers.fake import FakeProvider
-from apps.tracker_contract import PROJECTS_READ_SCOPE, RUNS_WRITE_SCOPE
+from apps.tracker_contract.auth import PROJECTS_READ_SCOPE, RUNS_WRITE_SCOPE
 
 from .test_tracker_projects import authorization, post_project
 from .test_tracker_provider import FIXTURE, OBSERVED_AT

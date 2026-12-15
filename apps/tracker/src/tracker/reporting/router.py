@@ -4,8 +4,9 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.tracker_contract import PROJECTS_READ_SCOPE
-from apps.tracker_read_contract import RUNS_PATH, RunGridReport, RunSummary
+from apps.tracker_contract.auth import PROJECTS_READ_SCOPE
+from apps.tracker_contract.reporting import RunGridReport, RunSummary
+from apps.tracker_contract.runs import RUNS_PATH
 
 from ..core.auth import CompanyPrincipal, require_company_scope
 from ..core.db import get_db

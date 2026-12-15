@@ -9,7 +9,7 @@ from aio_pika.exceptions import AMQPError, ChannelInvalidStateError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from apps.tracker_contract import CatalogCode
+from apps.tracker_contract.catalog import CatalogCode
 
 from ..core.db import database_url
 from ..jobs.outbox import DeliveryCommand, DeliveryRoute, mark_published, next_commands
@@ -21,7 +21,13 @@ BUFFER_BATCHES = 10
 IDLE_DELAY = 0.25
 RETRY_DELAY = 1
 SHUTDOWN_TIMEOUT = 20
-RETRY_ERRORS = (AMQPError, ChannelInvalidStateError, OSError, SQLAlchemyError, PublishUnconfirmed)
+RETRY_ERRORS = (
+    AMQPError,
+    ChannelInvalidStateError,
+    OSError,
+    SQLAlchemyError,
+    PublishUnconfirmed,
+)
 
 
 async def dispatch_batch(
@@ -35,8 +41,14 @@ async def dispatch_batch(
     if not commands:
         return False
 
-    results = await asyncio.gather(*(publish(command) for command in commands), return_exceptions=True)
-    confirmed = [command for command, result in zip(commands, results, strict=True) if result is None]
+    results = await asyncio.gather(
+        *(publish(command) for command in commands), return_exceptions=True
+    )
+    confirmed = [
+        command
+        for command, result in zip(commands, results, strict=True)
+        if result is None
+    ]
     failures = [result for result in results if isinstance(result, BaseException)]
     if confirmed:
         try:
@@ -47,10 +59,16 @@ async def dispatch_batch(
     if failures:
         log.warning(
             "Dispatch batch incomplete catalog=%s class=%s attempted=%d confirmed=%d errors=%s",
-            route.catalog, route.queue_class, len(commands), len(confirmed),
+            route.catalog,
+            route.queue_class,
+            len(commands),
+            len(confirmed),
             dict(Counter(type(error).__name__ for error in failures)),
         )
-        raise next((error for error in failures if not isinstance(error, RETRY_ERRORS)), failures[0])
+        raise next(
+            (error for error in failures if not isinstance(error, RETRY_ERRORS)),
+            failures[0],
+        )
     return True
 
 
@@ -62,8 +80,10 @@ async def wait_or_stop(stopping: asyncio.Event, delay: float) -> None:
 
 
 async def dispatch_catalog(
-    sessions: async_sessionmaker[AsyncSession], catalog: CatalogCode,
-    capacity: CatalogCapacity, stopping: asyncio.Event,
+    sessions: async_sessionmaker[AsyncSession],
+    catalog: CatalogCode,
+    capacity: CatalogCapacity,
+    stopping: asyncio.Event,
 ) -> None:
     queue_class = QueueClass.SMALL
     while not stopping.is_set():
@@ -73,12 +93,18 @@ async def dispatch_catalog(
                 idle_turns = 0
                 while not stopping.is_set():
                     route = DeliveryRoute(catalog, queue_class)
-                    queue_class = QueueClass.BULK if queue_class == QueueClass.SMALL else QueueClass.SMALL
+                    queue_class = (
+                        QueueClass.BULK
+                        if queue_class == QueueClass.SMALL
+                        else QueueClass.SMALL
+                    )
                     batch_size = capacity.rate(route.queue_class)
                     ready = await publisher.ready_count(route)
                     if stopping.is_set():
                         break
-                    if ready <= batch_size * (BUFFER_BATCHES - 1) and await dispatch_batch(
+                    if ready <= batch_size * (
+                        BUFFER_BATCHES - 1
+                    ) and await dispatch_batch(
                         sessions, publisher.publish, route, batch_size
                     ):
                         idle_turns = 0
@@ -90,14 +116,18 @@ async def dispatch_catalog(
         except RETRY_ERRORS as exc:
             log.warning(
                 "Dispatch poll failed catalog=%s class=%s error=%s",
-                route.catalog, route.queue_class, type(exc).__name__,
+                route.catalog,
+                route.queue_class,
+                type(exc).__name__,
             )
             await wait_or_stop(stopping, RETRY_DELAY)
 
 
 async def serve() -> None:
     rates = catalog_capacities()
-    engine = create_async_engine(database_url(), pool_pre_ping=True, hide_parameters=True)
+    engine = create_async_engine(
+        database_url(), pool_pre_ping=True, hide_parameters=True
+    )
     sessions = async_sessionmaker(engine)
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()

@@ -4,18 +4,22 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.tracker_contract import (
+from apps.tracker_contract.auth import (
+    MONOLITH_SERVICE,
+    PROJECTS_READ_SCOPE,
+    RUNS_WRITE_SCOPE,
+)
+from apps.tracker_contract.runs import (
     IDEMPOTENCY_HEADER,
     IDEMPOTENCY_PATTERN,
     INTERNAL_RUNS_PATH,
     MAX_IDEMPOTENCY_LENGTH,
-    MONOLITH_SERVICE,
-    PROJECTS_READ_SCOPE,
-    RUNS_WRITE_SCOPE,
+    CompanyRunHistoryPage,
     RunBatchReceipt,
     RunCommand,
+    RunHistoryPage,
+    RunRead,
 )
-from apps.tracker_read_contract import CompanyRunHistoryPage, RunHistoryPage, RunRead
 
 from ...core.auth import CompanyPrincipal, require_company_scope
 from ...core.db import get_db
@@ -64,8 +68,10 @@ HistoryBefore = Annotated[
 ]
 
 
-@router.post(INTERNAL_RUNS_PATH, status_code=status.HTTP_202_ACCEPTED)
-async def start_runs(
+@router.post(
+    INTERNAL_RUNS_PATH, status_code=status.HTTP_202_ACCEPTED, name="start_runs"
+)
+async def accept_runs(
     data: RunCommand,
     key: IdempotencyKey,
     principal: WritePrincipal,
@@ -77,7 +83,7 @@ async def start_runs(
     if len(request.headers.getlist(IDEMPOTENCY_HEADER)) != 1:
         raise HTTPException(422, "Send exactly one Idempotency-Key header")
     try:
-        return await service.start_runs(
+        return await service.accept_runs(
             session, principal.tenant_id, principal.company_id, data, key
         )
     except service.RunKeyConflict:

@@ -6,7 +6,8 @@ from uuid import UUID
 from sqlalchemy import Select, func, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.tracker_contract import CatalogCode, RunStatus
+from apps.tracker_contract.catalog import CatalogCode
+from apps.tracker_contract.runs import RunStatus
 
 from ...grids.models import GeoPoint
 from ..models import ProjectKeyword, TrackingProject
@@ -44,18 +45,32 @@ async def pending_run_page(
 
 
 async def lock_run(session: AsyncSession, run_id: UUID) -> RunForPlanning:
-    row = (await session.execute(
-        select(TrackingRun.id, TrackingRun.config_id, TrackingRun.status, TrackingProject.catalog_code)
-        .join(TrackingProject, TrackingProject.id == TrackingRun.project_id)
-        .where(TrackingRun.id == run_id)
-        .with_for_update(of=TrackingRun)
-    )).one_or_none()
+    row = (
+        await session.execute(
+            select(
+                TrackingRun.id,
+                TrackingRun.config_id,
+                TrackingRun.status,
+                TrackingProject.catalog_code,
+            )
+            .join(TrackingProject, TrackingProject.id == TrackingRun.project_id)
+            .where(TrackingRun.id == run_id)
+            .with_for_update(of=TrackingRun)
+        )
+    ).one_or_none()
     if row is None:
         raise RunNotFound
-    return RunForPlanning(row.id, row.config_id, cast(RunStatus, row.status), CatalogCode(row.catalog_code))
+    return RunForPlanning(
+        row.id,
+        row.config_id,
+        cast(RunStatus, row.status),
+        CatalogCode(row.catalog_code),
+    )
 
 
-async def mark_planned(session: AsyncSession, run: RunForPlanning, check_count: int) -> RunStatus:
+async def mark_planned(
+    session: AsyncSession, run: RunForPlanning, check_count: int
+) -> RunStatus:
     now = (await session.execute(select(func.clock_timestamp()))).scalar_one()
     status: RunStatus = "RUNNING" if check_count else "COMPLETED"
     statement = (
@@ -67,7 +82,8 @@ async def mark_planned(session: AsyncSession, run: RunForPlanning, check_count: 
         queue_class = size_class(check_count)
         rate = catalog_capacities()[run.catalog_code].rate(queue_class)
         statement = statement.values(
-            queue_class=queue_class, deadline_at=now + timedelta(seconds=deadline_seconds(check_count, rate))
+            queue_class=queue_class,
+            deadline_at=now + timedelta(seconds=deadline_seconds(check_count, rate)),
         )
     else:
         statement = statement.values(finished_at=now)

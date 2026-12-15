@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from apps.tracker.src.tracker.projects import PROJECTS_PATH
 from apps.tracker.src.tracker.projects.runs import RUNS_PATH
 from apps.tracker.src.tracker.projects.runs.finalization import finalize_one
-from apps.tracker_contract import (
+from apps.tracker_contract.auth import (
     PROJECTS_READ_SCOPE,
     PROJECTS_WRITE_SCOPE,
     RUNS_WRITE_SCOPE,

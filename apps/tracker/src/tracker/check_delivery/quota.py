@@ -8,7 +8,7 @@ from redis import Redis, RedisError
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 
-from apps.tracker_contract import CatalogCode
+from apps.tracker_contract.catalog import CatalogCode
 
 from ..projects.runs.policy import QueueClass, catalog_capacities
 
@@ -58,13 +58,18 @@ class RedisQuota:
         other = QueueClass.BULK if queue_class == QueueClass.SMALL else QueueClass.SMALL
         prefix = f"{self.namespace}:{{{catalog}}}"
         try:
-            milliseconds = cast(int, self.script(
-                keys=[
-                    f"{prefix}:{queue_class}:starts", f"{prefix}:{other}:starts",
-                    f"{prefix}:{queue_class}:demand", f"{prefix}:{other}:demand",
-                ],
-                args=[capacity.total, capacity.rate(queue_class), uuid4().hex],
-            ))
+            milliseconds = cast(
+                int,
+                self.script(
+                    keys=[
+                        f"{prefix}:{queue_class}:starts",
+                        f"{prefix}:{other}:starts",
+                        f"{prefix}:{queue_class}:demand",
+                        f"{prefix}:{other}:demand",
+                    ],
+                    args=[capacity.total, capacity.rate(queue_class), uuid4().hex],
+                ),
+            )
         except RedisError:
             return 5 + uniform(0, 0.5)
         return milliseconds / 1000
@@ -72,9 +77,11 @@ class RedisQuota:
 
 @lru_cache(maxsize=1)
 def worker_quota() -> RedisQuota:
-    return RedisQuota(Redis.from_url(
-        os.environ.get("TRACKER_REDIS_URL", "redis://redis:6379/0"),
-        socket_connect_timeout=0.5,
-        socket_timeout=0.5,
-        retry=Retry(NoBackoff(), 0),
-    ))
+    return RedisQuota(
+        Redis.from_url(
+            os.environ.get("TRACKER_REDIS_URL", "redis://redis:6379/0"),
+            socket_connect_timeout=0.5,
+            socket_timeout=0.5,
+            retry=Retry(NoBackoff(), 0),
+        )
+    )

@@ -5,7 +5,7 @@ from sqlalchemy import Select, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, contains_eager, joinedload, selectinload
 
-from apps.tracker_contract import CatalogCode
+from apps.tracker_contract.catalog import CatalogCode
 
 from ...jobs.progress import check_progress
 from ..models import ProjectConfigVersion, ProjectKeyword, TrackingProject

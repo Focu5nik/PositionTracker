@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
-from enum import StrEnum
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -17,61 +16,23 @@ from pydantic import (
     model_validator,
 )
 
-DEV_ISSUER = "positiontracker-dev"
-SIGNING_ALGORITHM = "RS256"
-MIN_RSA_KEY_BITS = 2048
-TRACKER_AUDIENCE = "positiontracker-tracker"
-MONOLITH_SERVICE = "positiontracker-monolith"
-INTERNAL_API_PREFIX = "/internal/v1"
+from .auth import INTERNAL_API_PREFIX
+from .catalog import CatalogCode, CatalogId
+from .projects import ProjectGrid
+from .validation import require_unique
+
 INTERNAL_RUNS_PATH = f"{INTERNAL_API_PREFIX}/tracking-runs"
-PROJECTS_PATH = "/api/v1/projects"
-WHOAMI_SCOPE = "tracker:whoami"
-PROJECTS_READ_SCOPE = "tracker:projects:read"
-PROJECTS_WRITE_SCOPE = "tracker:projects:write"
-RUNS_WRITE_SCOPE = "tracker:runs:write"
-MAX_TENANT_ID = 2**63 - 1
+RUNS_PATH = "/api/v1/runs"
 IDEMPOTENCY_HEADER = "Idempotency-Key"
 IDEMPOTENCY_PATTERN = r"[A-Za-z0-9._~-]+"
 MAX_IDEMPOTENCY_LENGTH = 128
-CatalogId = Annotated[int, Field(strict=True, gt=0, le=MAX_TENANT_ID)]
 RunStatus = Literal["PENDING", "RUNNING", "COMPLETED", "PARTIAL_FAILED", "FAILED"]
-
-
-class CatalogCode(StrEnum):
-    FAKE_MAPS = "fake_maps"
-    FAKE_DIRECTORY = "fake_directory"
-    FAKE_CATALOG_3 = "fake_catalog_3"
-
-
-class ProjectGrid(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    size: int
-    radius_m: int
-
-
-class ProjectRead(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    id: UUID
-    tenant_id: CatalogId
-    company_id: CatalogId
-    catalog_code: CatalogCode
-    config_version: CatalogId
-    keywords: list[str]
-    grid: ProjectGrid
-
-
-def require_unique[T](values: list[T]) -> list[T]:
-    if len(set(values)) != len(values):
-        raise ValueError("Items must be unique")
-    return values
 
 
 Catalogs = Annotated[
     list[CatalogCode], Field(min_length=1, max_length=3), AfterValidator(require_unique)
 ]
-LocationIds = Annotated[
-    list[CatalogId], Field(min_length=1), AfterValidator(require_unique)
-]
+
 PlaceId = Annotated[
     str,
     StringConstraints(
@@ -125,18 +86,6 @@ class RunCommand(BaseModel):
         return self
 
 
-class ManualRunRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    catalogs: Catalogs
-    location_ids: LocationIds | None = None
-
-    @model_validator(mode="after")
-    def require_non_null_location_ids(self) -> ManualRunRequest:
-        if "location_ids" in self.model_fields_set and self.location_ids is None:
-            raise ValueError("location_ids must be a nonempty list when provided")
-        return self
-
-
 class RunReceipt(BaseModel):
     run_id: UUID
     catalog_code: CatalogCode
@@ -148,8 +97,71 @@ class RunBatchReceipt(BaseModel):
     runs: Annotated[list[RunReceipt], Field(min_length=1, max_length=3)]
 
 
-class Identity(BaseModel):
-    service: str
-    tenant_id: int
-    scopes: list[str]
-    database: str
+class RunKeyword(BaseModel):
+    keyword_id: UUID
+    text: str
+
+
+class PinnedGrid(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    center_lat_e6: int
+    center_lon_e6: int
+    grid_size: int
+    radius_m: int
+    geometry_version: int
+
+
+class RunLocationRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    location_id: int
+    external_place_id: str | None
+    grid: PinnedGrid | None
+
+
+class RunConfig(BaseModel):
+    company_id: int
+    keywords: list[RunKeyword]
+    locations: list[RunLocationRead]
+    grid: ProjectGrid
+    geometry_version: int
+
+
+class RunRead(RunReceipt):
+    project_id: UUID
+    config: RunConfig
+    scheduled_at: datetime
+    accepted_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+    deadline_at: datetime | None
+    check_count: int
+    succeeded_check_count: int
+    failed_check_count: int
+    pending_check_count: int
+    progress_pct: float
+    skipped_location_ids: list[int]
+
+
+class RunHistoryItem(BaseModel):
+    run_id: UUID
+    accepted_at: datetime
+    status: RunStatus
+
+
+class RunHistoryPage(BaseModel):
+    project_id: UUID
+    company_id: int
+    items: list[RunHistoryItem]
+    next_cursor: str | None
+
+
+class CompanyRunHistoryItem(RunHistoryItem):
+    project_id: UUID
+    catalog_code: CatalogCode
+
+
+class CompanyRunHistoryPage(BaseModel):
+    company_id: int
+    items: list[CompanyRunHistoryItem]
+    next_cursor: str | None

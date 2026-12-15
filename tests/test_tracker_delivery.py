@@ -28,12 +28,12 @@ from apps.tracker.src.tracker.jobs.planning import poller
 from apps.tracker.src.tracker.projects.runs.finalization import finalize_one
 from apps.tracker.src.tracker.projects.runs.policy import QueueClass
 from apps.tracker.src.tracker.providers.fake import FakeProvider
-from apps.tracker_contract import (
+from apps.tracker_contract.auth import (
     PROJECTS_READ_SCOPE,
     PROJECTS_WRITE_SCOPE,
     RUNS_WRITE_SCOPE,
-    CatalogCode,
 )
+from apps.tracker_contract.catalog import CatalogCode
 
 from .test_tracker_execution import RecordingProvider, get_check, persisted_check
 from .test_tracker_projects import authorization, post_project

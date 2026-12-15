@@ -7,7 +7,7 @@ from cryptography.hazmat.primitives.serialization import (
     PrivateFormat,
 )
 
-from apps.monolith import tracker_tokens
+from apps.monolith.integrations.tracker import tokens as tracker_tokens
 
 
 @pytest.mark.parametrize(

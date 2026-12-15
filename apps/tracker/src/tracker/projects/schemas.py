@@ -9,7 +9,9 @@ from pydantic import (
     with_config,
 )
 
-from apps.tracker_contract import CatalogCode, CatalogId, ProjectGrid, require_unique
+from apps.tracker_contract.catalog import CatalogCode, CatalogId
+from apps.tracker_contract.projects import ProjectGrid
+from apps.tracker_contract.validation import require_unique
 
 from ..grids.rules import validate_grid_size, validate_radius
 

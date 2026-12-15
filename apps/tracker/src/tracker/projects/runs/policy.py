@@ -5,7 +5,7 @@ from enum import StrEnum
 from functools import lru_cache
 from math import ceil
 
-from apps.tracker_contract import CatalogCode
+from apps.tracker_contract.catalog import CatalogCode
 
 
 class QueueClass(StrEnum):
@@ -39,7 +39,9 @@ def catalog_capacities() -> dict[CatalogCode, CatalogCapacity]:
             or rates.keys() != {"small", "bulk"}
             or any(type(rate) is not int or rate < 1 for rate in rates.values())
         ):
-            raise ValueError("Each provider rate needs positive integer small and bulk shares")
+            raise ValueError(
+                "Each provider rate needs positive integer small and bulk shares"
+            )
         capacities[catalog] = CatalogCapacity(rates["small"], rates["bulk"])
     return capacities
 

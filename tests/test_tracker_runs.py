@@ -18,12 +18,9 @@ from apps.tracker.src.tracker.jobs.planning.service import plan_run
 from apps.tracker.src.tracker.projects import repository
 from apps.tracker.src.tracker.projects.runs.finalization import finalize_one
 from apps.tracker.src.tracker.projects.runs.router import RUNS_PATH
-from apps.tracker_contract import (
-    INTERNAL_RUNS_PATH,
-    PROJECTS_READ_SCOPE,
-    RUNS_WRITE_SCOPE,
-    CatalogCode,
-)
+from apps.tracker_contract.auth import PROJECTS_READ_SCOPE, RUNS_WRITE_SCOPE
+from apps.tracker_contract.catalog import CatalogCode
+from apps.tracker_contract.runs import INTERNAL_RUNS_PATH
 
 from .test_tracker_projects import authorization, post_project
 

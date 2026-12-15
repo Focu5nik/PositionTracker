@@ -6,9 +6,9 @@ import pytest
 from django.contrib.auth import get_user_model
 from django.urls import reverse
 
-from apps.monolith import tracker_client, tracker_tokens
-from apps.monolith.catalog import tracker_views
 from apps.monolith.catalog.models import Membership, Tenant
+from apps.monolith.integrations.tracker import client as tracker_client
+from apps.monolith.integrations.tracker import tokens as tracker_tokens
 
 pytestmark = pytest.mark.django_db
 TRACKER_URL = "http://tracker:8000/internal/v1/whoami"
@@ -34,7 +34,14 @@ def membership(client):
 @pytest.fixture
 def upstream(monkeypatch, configure_tracker):
     outbound = Mock()
-    monkeypatch.setattr(tracker_client.httpx2, "get", outbound)
+    outbound.client_options = []
+    real_client = httpx2.Client
+
+    def make_client(**kwargs):
+        outbound.client_options.append(kwargs)
+        return real_client(transport=httpx2.MockTransport(outbound), **kwargs)
+
+    monkeypatch.setattr(httpx2, "Client", make_client)
     return outbound
 
 
@@ -80,11 +87,13 @@ def test_member_gets_identity_and_monolith_sends_a_signed_tenant_token(
     }
     assert upstream.call_count == 1
     outbound = upstream.call_args
-    assert outbound.args == (TRACKER_URL,)
-    assert outbound.kwargs["timeout"] == 2.0
-    assert outbound.kwargs["follow_redirects"] is False
-    assert outbound.kwargs["trust_env"] is False
-    scheme, token = outbound.kwargs["headers"]["Authorization"].split()
+    (request,) = outbound.args
+    assert request.method == "GET"
+    assert str(request.url) == TRACKER_URL
+    assert upstream.client_options == [
+        {"timeout": 2.0, "follow_redirects": False, "trust_env": False}
+    ]
+    scheme, token = request.headers["Authorization"].split()
     assert scheme == "Bearer"
     claims = jwt.decode(
         token,
@@ -113,7 +122,7 @@ def test_foreign_missing_and_revoked_memberships_are_indistinguishable(
     client, membership, upstream, monkeypatch
 ):
     issuer = Mock(wraps=tracker_tokens.issue_tracker_token)
-    monkeypatch.setattr(tracker_views, "issue_tracker_token", issuer)
+    monkeypatch.setattr(tracker_client, "issue_tracker_token", issuer)
     foreign = Tenant.objects.create(name="Foreign tenant")
     original_tenant = membership.tenant_id
     own_url = whoami_url(original_tenant)

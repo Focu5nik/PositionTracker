@@ -1,5 +1,7 @@
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from secrets import token_urlsafe
 from threading import Barrier
 
 import pytest
@@ -149,6 +151,28 @@ def test_anonymous_requests_require_authentication(url_name, locations):
     response = APIClient().get(reverse(url_name, args=[pk]))
 
     assert response.status_code == 403
+
+
+@pytest.mark.parametrize("url_name", ["company-locations", "location-detail"])
+def test_valid_basic_credentials_cannot_replace_session(user, locations, url_name):
+    own, _ = locations
+    password = token_urlsafe()
+    user.set_password(password)
+    user.save(update_fields=["password"])
+    Membership.objects.create(
+        user=user, tenant=own.company.tenant, role=Membership.Role.VIEWER
+    )
+    pk = own.company_id if url_name == "company-locations" else own.pk
+    url = reverse(url_name, args=[pk])
+    encoded = b64encode(f"{user.username}:{password}".encode()).decode("ascii")
+    client = Client()
+    response = client.get(url, headers={"Authorization": f"Basic {encoded}"})
+
+    assert response.status_code == 403
+    assert "WWW-Authenticate" not in response.headers
+    assert settings.SESSION_COOKIE_NAME not in client.cookies
+    assert client.login(username=user.username, password=password)
+    assert client.get(url).status_code == 200
 
 
 def test_browsable_api_sign_in_and_out_with_csrf(user, locations):

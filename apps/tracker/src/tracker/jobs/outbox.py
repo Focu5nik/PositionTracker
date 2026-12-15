@@ -5,7 +5,7 @@ from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.tracker_contract import CatalogCode
+from apps.tracker_contract.catalog import CatalogCode
 
 from ..projects.runs.policy import QueueClass
 from ..projects.runs.repository import dispatchable_runs
@@ -45,7 +45,9 @@ async def next_commands(
     runs = dispatchable_runs().subquery()
     statement = (
         select(
-            RequestedJob.check_id, RequestedJob.attempt_no, RequestedJob.delivery_no,
+            RequestedJob.check_id,
+            RequestedJob.attempt_no,
+            RequestedJob.delivery_no,
         )
         .join(CheckJob, RequestedJob.check_id == CheckJob.id)
         .join(runs, runs.c.id == CheckJob.run_id)
@@ -57,20 +59,29 @@ async def next_commands(
             runs.c.catalog_code == route.catalog,
             runs.c.queue_class == route.queue_class,
         )
-        .order_by(RequestedJob.available_at, RequestedJob.check_id, RequestedJob.attempt_no)
+        .order_by(
+            RequestedJob.available_at, RequestedJob.check_id, RequestedJob.attempt_no
+        )
         .limit(limit)
     )
     return [DeliveryCommand(*row, route) for row in await session.execute(statement)]
 
 
-async def mark_published(session: AsyncSession, commands: list[DeliveryCommand]) -> None:
+async def mark_published(
+    session: AsyncSession, commands: list[DeliveryCommand]
+) -> None:
     if not commands:
         return
     await session.execute(
         update(RequestedJob)
         .where(
-            tuple_(RequestedJob.check_id, RequestedJob.attempt_no, RequestedJob.delivery_no).in_(
-                [(command.check_id, command.attempt_no, command.delivery_no) for command in commands]
+            tuple_(
+                RequestedJob.check_id, RequestedJob.attempt_no, RequestedJob.delivery_no
+            ).in_(
+                [
+                    (command.check_id, command.attempt_no, command.delivery_no)
+                    for command in commands
+                ]
             ),
             RequestedJob.published_at.is_(None),
         )

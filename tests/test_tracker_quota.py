@@ -14,12 +14,17 @@ from apps.tracker.src.tracker.projects.runs.policy import (
     deadline_seconds,
     size_class,
 )
-from apps.tracker_contract import CatalogCode
+from apps.tracker_contract.catalog import CatalogCode
 
 
 @pytest.mark.parametrize(
     "count,queue_class,rate,seconds",
-    [(10, "small", 3, 600), (1000, "small", 3, 600), (1001, "bulk", 2, 751), (10000, "bulk", 2, 7500)],
+    [
+        (10, "small", 3, 600),
+        (1000, "small", 3, 600),
+        (1001, "bulk", 2, 751),
+        (10000, "bulk", 2, 7500),
+    ],
 )
 def test_size_and_deadline_boundaries(count, queue_class, rate, seconds):
     assert size_class(count) == queue_class
@@ -30,13 +35,23 @@ def test_unavailable_redis_returns_backoff():
     with socket.socket() as unavailable:
         unavailable.bind(("127.0.0.1", 0))
         with Redis(
-            host="127.0.0.1", port=unavailable.getsockname()[1],
-            socket_connect_timeout=0.2, retry=Retry(NoBackoff(), 0),
+            host="127.0.0.1",
+            port=unavailable.getsockname()[1],
+            socket_connect_timeout=0.2,
+            retry=Retry(NoBackoff(), 0),
         ) as client:
-            assert 5 <= RedisQuota(client).wait_seconds(CatalogCode.FAKE_MAPS, QueueClass.SMALL) <= 5.5
+            assert (
+                5
+                <= RedisQuota(client).wait_seconds(
+                    CatalogCode.FAKE_MAPS, QueueClass.SMALL
+                )
+                <= 5.5
+            )
 
 
-@pytest.mark.skipif(os.getenv("RUN_TRACKER_ASYNC_TESTS") != "1", reason="requires Redis")
+@pytest.mark.skipif(
+    os.getenv("RUN_TRACKER_ASYNC_TESTS") != "1", reason="requires Redis"
+)
 def test_real_redis_shares_quota_between_replicas_and_catalogs():
     namespace = f"test:v010:{uuid4().hex}"
     url = os.getenv("TRACKER_REDIS_URL", "redis://redis:6379/0")
@@ -45,7 +60,10 @@ def test_real_redis_shares_quota_between_replicas_and_catalogs():
     small_starts = f"{prefix}:small:starts"
     small_demand = f"{prefix}:small:demand"
     with Redis.from_url(url) as client, Redis.from_url(url) as replica_client:
-        first, second = RedisQuota(client, namespace), RedisQuota(replica_client, namespace)
+        first, second = (
+            RedisQuota(client, namespace),
+            RedisQuota(replica_client, namespace),
+        )
 
         def take(index):
             quota = first if index % 2 else second
@@ -63,7 +81,10 @@ def test_real_redis_shares_quota_between_replicas_and_catalogs():
         client.set(small_demand, "1", px=60_000)
         assert [take(0) for _ in range(3)].count(0) == 2
         assert client.zscore(bulk_starts, "expired-0") is None
-        small = [first.wait_seconds(CatalogCode.FAKE_MAPS, QueueClass.SMALL) for _ in range(4)]
+        small = [
+            first.wait_seconds(CatalogCode.FAKE_MAPS, QueueClass.SMALL)
+            for _ in range(4)
+        ]
         assert small.count(0) == 3
 
         client.delete(bulk_starts, small_starts, small_demand)

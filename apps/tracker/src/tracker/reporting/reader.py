@@ -1,7 +1,7 @@
 from typing import Protocol
 from uuid import UUID
 
-from apps.tracker_read_contract import RunGridReport, RunSummary
+from apps.tracker_contract.reporting import RunGridReport, RunSummary
 
 
 class ReportReader(Protocol):

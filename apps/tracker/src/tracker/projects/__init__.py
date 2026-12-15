@@ -1,1 +1,1 @@
-from apps.tracker_contract import PROJECTS_PATH as PROJECTS_PATH
+from apps.tracker_contract.projects import PROJECTS_PATH as PROJECTS_PATH
