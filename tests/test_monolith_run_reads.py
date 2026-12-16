@@ -46,6 +46,7 @@ def run_url(company, run_id, part=None):
     return reverse(name, args=[company.pk, run_id])
 
 
+@pytest.mark.fast
 def test_run_routes_reject_head(reader_company, monkeypatch):
     browser, company, _, _ = reader_company
     run_id = uuid4()
@@ -92,6 +93,8 @@ def read(browser, path, **params):
     return response.json()
 
 
+@pytest.mark.integration
+@pytest.mark.e2e
 @pytest.mark.django_db(transaction=True)
 def test_company_and_project_history_keyset_through_django(
     reader_company,
@@ -169,6 +172,8 @@ def test_company_and_project_history_keyset_through_django(
             assert browser.get(history, params).status_code == 422
 
 
+@pytest.mark.integration
+@pytest.mark.e2e
 @pytest.mark.django_db(transaction=True)
 def test_django_reads_running_and_partial_reports_with_pinned_project_settings(
     reader_company,
@@ -249,6 +254,7 @@ def test_django_reads_running_and_partial_reports_with_pinned_project_settings(
         assert browser.get(run_url(sibling, run_id, part)).status_code == 404
 
 
+@pytest.mark.fast
 @pytest.mark.django_db
 def test_read_access_is_checked_before_tracker(reader_company, monkeypatch):
     browser, company, _, foreign = reader_company
@@ -272,6 +278,7 @@ def test_read_access_is_checked_before_tracker(reader_company, monkeypatch):
     assert Client().get(history_url(company)).status_code == 403
 
 
+@pytest.mark.fast
 @pytest.mark.django_db
 def test_history_retry_preserves_pagination_and_checks_company(
     reader_company, monkeypatch

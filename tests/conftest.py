@@ -3,6 +3,8 @@ import os
 import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -17,9 +19,48 @@ from cryptography.hazmat.primitives.serialization import (
     PublicFormat,
 )
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect
 
 from apps.tracker.src.tracker.core.db import database_url
+
+SUITES = {"fast", "integration", "django_postgres", "migration", "delivery", "smoke"}
+
+
+def pytest_addoption(parser):
+    parser.addoption("--no-skips", action="store_true", help="Fail on skipped tests")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items):
+    for item in items:
+        suites = SUITES.intersection(mark.name for mark in item.iter_markers())
+        if len(suites) != 1:
+            raise pytest.UsageError(
+                f"{item.nodeid} needs exactly one suite, got {sorted(suites)}"
+            )
+        if ("smoke" in suites) != item.path.is_relative_to(
+            Path(__file__).parent / "smoke"
+        ):
+            raise pytest.UsageError(
+                f"{item.nodeid} must match the tests/smoke directory"
+            )
+        if item.get_closest_marker("tracker_only") and item.get_closest_marker(
+            "monolith_only"
+        ):
+            raise pytest.UsageError(f"{item.nodeid} cannot exclude both containers")
+        if "schema" in item.fixturenames and suites.isdisjoint(
+            {"integration", "delivery", "migration"}
+        ):
+            raise pytest.UsageError(f"{item.nodeid} requires Tracker PostgreSQL")
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    if report.skipped and item.config.getoption("--no-skips"):
+        report.outcome = "failed"
+        report.longrepr = f"Unexpected skip in {item.nodeid}: {report.longrepr}"
+    return report
 
 
 @pytest.fixture(scope="session")
@@ -51,8 +92,8 @@ def tracker_db_env(monkeypatch):
     monkeypatch.setenv("TRACKER_DB_PASSWORD", "")
 
 
-@pytest.fixture
-def schema(monkeypatch):
+@contextmanager
+def migrated_schema():
     if os.getenv("RUN_TRACKER_DB_TESTS") != "1":
         pytest.skip("requires PostgreSQL with permission to create a test schema")
 
@@ -61,19 +102,53 @@ def schema(monkeypatch):
     with admin_engine.begin() as connection:
         connection.exec_driver_sql(f"CREATE SCHEMA {name}")
     options = f"-c search_path={name}"
-    monkeypatch.setenv("PGOPTIONS", options)
     engine = create_engine(
         database_url(), hide_parameters=True, connect_args={"options": options}
     )
     config = Config(toml_file="pyproject.toml")
     try:
-        command.upgrade(config, "head")
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("PGOPTIONS", options)
+            command.upgrade(config, "head")
         yield name, engine, config
     finally:
         engine.dispose()
         with admin_engine.begin() as connection:
             connection.exec_driver_sql(f"DROP SCHEMA {name} CASCADE")
         admin_engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def reusable_schema():
+    with migrated_schema() as schema:
+        name, engine, _ = schema
+        tables = inspect(engine).get_table_names(schema=name)
+        quote = engine.dialect.identifier_preparer.quote
+        targets = ", ".join(
+            f"{name}.{quote(table)}" for table in tables if table != "alembic_version"
+        )
+        yield schema, targets
+
+
+@pytest.fixture
+def schema(request, monkeypatch):
+    integration = request.node.get_closest_marker("integration")
+    if integration and integration.kwargs.get("reuse_schema"):
+        if request.node.get_closest_marker("race") or request.node.get_closest_marker(
+            "e2e"
+        ):
+            pytest.fail("Concurrent and cross-process tests require an isolated schema")
+        shared, targets = request.getfixturevalue("reusable_schema")
+        name, engine, _ = shared
+        monkeypatch.setenv("PGOPTIONS", f"-c search_path={name}")
+        with engine.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
+            connection.exec_driver_sql(f"TRUNCATE TABLE {targets} RESTART IDENTITY")
+        yield shared
+    else:
+        with migrated_schema() as isolated:
+            monkeypatch.setenv("PGOPTIONS", f"-c search_path={isolated[0]}")
+            yield isolated
 
 
 @pytest.fixture

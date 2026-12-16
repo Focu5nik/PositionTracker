@@ -2,6 +2,8 @@ import pytest
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 
+pytestmark = pytest.mark.migration
+
 OLD = [("catalog", "0001_initial")]
 NEW = [("catalog", "0002_location_listings")]
 TRACKER_ENABLED = [("catalog", "0003_tenant_tracker_enabled")]

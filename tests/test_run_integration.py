@@ -42,6 +42,7 @@ def owner_branch(django_user_model, settings, private_key_pem):
     return owner, company, branch
 
 
+@pytest.mark.fast
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("method", "path", "upstream_status", "status", "detail"),
@@ -130,6 +131,7 @@ def test_tracker_errors_depend_on_operation(
     assert "no-store" in response.headers["Cache-Control"]
 
 
+@pytest.mark.fast
 @pytest.mark.django_db(transaction=True)
 def test_retry_posts_exact_command_and_never_logs_secrets(
     owner_branch, monkeypatch, rsa_key, caplog
@@ -192,6 +194,7 @@ def test_retry_posts_exact_command_and_never_logs_secrets(
     assert b'"fake_maps":"map-1"' in body
 
 
+@pytest.mark.fast
 @pytest.mark.django_db
 def test_only_session_owner_can_send_valid_selection(
     owner_branch, django_user_model, monkeypatch
@@ -257,6 +260,8 @@ def test_only_session_owner_can_send_valid_selection(
     assert post_run(Client(), company, csrf, payload).status_code == 403
 
 
+@pytest.mark.integration
+@pytest.mark.e2e
 @pytest.mark.django_db(transaction=True)
 def test_browser_to_tracker_to_planner(
     schema, tracker_over_http, settings, private_key_pem, monkeypatch, tmp_path
@@ -319,6 +324,8 @@ def test_browser_to_tracker_to_planner(
         )
 
 
+@pytest.mark.integration
+@pytest.mark.e2e
 @pytest.mark.django_db(transaction=True)
 def test_v013_company_acceptance(owner_branch, tracker_over_http, settings):
     settings.TRACKER_BASE_URL = tracker_over_http
@@ -465,6 +472,8 @@ def test_v013_company_acceptance(owner_branch, tracker_over_http, settings):
             )
 
 
+@pytest.mark.integration
+@pytest.mark.e2e
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("lost_responses", [1, 2])
 def test_v013_replays_committed_batch_after_lost_response(
@@ -540,6 +549,7 @@ def test_v013_replays_committed_batch_after_lost_response(
     assert counts(schema)[0] == len(catalogs)
 
 
+@pytest.mark.fast
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("failure", "attempts", "status", "detail"),
@@ -582,6 +592,7 @@ def test_v013_history_http_failures(
     assert called == ["GET"] * attempts
 
 
+@pytest.mark.fast
 @pytest.mark.django_db
 def test_invalid_branch_data_is_rejected_before_tracker(owner_branch, monkeypatch):
     owner, company, branch = owner_branch
@@ -600,6 +611,7 @@ def test_invalid_branch_data_is_rejected_before_tracker(owner_branch, monkeypatc
     assert response.exception is True
 
 
+@pytest.mark.fast
 @pytest.mark.django_db
 def test_validation_error_after_command_build_is_not_a_branch_error(
     owner_branch, monkeypatch

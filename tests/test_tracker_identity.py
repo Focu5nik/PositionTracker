@@ -13,6 +13,8 @@ from sqlalchemy.exc import TimeoutError
 from apps.tracker.src.tracker.identity import service
 from apps.tracker.src.tracker.main import create_app
 
+pytestmark = pytest.mark.fast
+
 PATH = "/internal/v1/whoami"
 
 
@@ -103,14 +105,18 @@ def test_missing_or_malformed_bearer_is_unauthorized(client, header, read_databa
 def test_invalid_claims_are_unauthorized(
     client, claims, rsa_key, claim, value, read_database
 ):
-    response = client.get(PATH, headers=authorization({**claims, claim: value}, rsa_key))
+    response = client.get(
+        PATH, headers=authorization({**claims, claim: value}, rsa_key)
+    )
     assert response.status_code == 401
     assert response.json() == {"detail": "Invalid or missing service token"}
     read_database.assert_not_awaited()
 
 
 @pytest.mark.parametrize("claim", ["iss", "aud", "exp", "sub", "tenant_id", "scopes"])
-def test_required_claims_cannot_be_omitted(client, claims, rsa_key, claim, read_database):
+def test_required_claims_cannot_be_omitted(
+    client, claims, rsa_key, claim, read_database
+):
     del claims[claim]
     assert client.get(PATH, headers=authorization(claims, rsa_key)).status_code == 401
     read_database.assert_not_awaited()
@@ -180,6 +186,7 @@ def test_database_failure_ends_transaction_and_retry_uses_a_new_session(
     assert read_database.await_args.args[0] is not failed_session
 
 
+@pytest.mark.race
 def test_concurrent_requests_use_separate_sessions_and_tenants(
     client, claims, rsa_key, monkeypatch
 ):

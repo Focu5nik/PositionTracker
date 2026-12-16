@@ -10,6 +10,8 @@ from apps.tracker_contract.catalog import CatalogCode
 
 from .helpers.tracker_db import run_async
 
+pytestmark = pytest.mark.fast
+
 SMALL, BULK = QueueClass.SMALL, QueueClass.BULK
 CAPACITY = CatalogCapacity(small=3, bulk=2)
 
@@ -112,7 +114,8 @@ def test_catalogs_keep_dispatching_and_finish_inflight_batches_on_stop(monkeypat
     run_async(drive())
 
 
-def test_catalog_reconnects_after_poll_failure_and_switches_class(monkeypatch):
+@pytest.mark.parametrize("failure", ["connect", "poll"])
+def test_catalog_recovers_after_broker_failure(monkeypatch, failure):
     async def drive():
         stopping = asyncio.Event()
         turns, waits = [], []
@@ -120,7 +123,7 @@ def test_catalog_reconnects_after_poll_failure_and_switches_class(monkeypatch):
 
         async def ready_count(route):
             turns.append(route.queue_class)
-            if route.queue_class == SMALL:
+            if failure == "poll" and route.queue_class == SMALL:
                 raise TimeoutError
             stopping.set()
             return 0
@@ -129,10 +132,13 @@ def test_catalog_reconnects_after_poll_failure_and_switches_class(monkeypatch):
         async def connect(_catalog):
             nonlocal connections
             connections += 1
+            if failure == "connect" and connections == 1:
+                raise ConnectionRefusedError
             yield SimpleNamespace(ready_count=ready_count, publish=None)
 
         async def wait(_stopping, delay):
             waits.append(delay)
+            assert len(waits) == 1
 
         monkeypatch.setattr(dispatcher, "connect_publisher", connect)
         monkeypatch.setattr(dispatcher, "wait_or_stop", wait)
@@ -140,7 +146,7 @@ def test_catalog_reconnects_after_poll_failure_and_switches_class(monkeypatch):
             None, CatalogCode.FAKE_MAPS, CAPACITY, stopping
         )
         assert connections == 2
-        assert turns == [SMALL, BULK]
+        assert turns == ([SMALL] if failure == "connect" else [SMALL, BULK])
         assert waits == [1]
 
     run_async(drive())

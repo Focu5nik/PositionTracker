@@ -10,6 +10,8 @@ from apps.monolith.config import health
 from apps.tracker.src.tracker.health import router as tracker_health
 from apps.tracker.src.tracker.main import app as tracker_app
 
+pytestmark = pytest.mark.fast
+
 
 @pytest.fixture(params=["monolith", "tracker"])
 def health_client(request, monkeypatch):

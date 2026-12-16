@@ -46,6 +46,7 @@ def projects(database_client, project_headers, project_payload):
     }
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("catalogs", [["fake_maps"], CATALOGS])
 def test_accept_and_plan_independent_runs(
     database_client, projects, headers, schema, catalogs
@@ -93,6 +94,7 @@ def test_accept_and_plan_independent_runs(
     assert counts(schema) == (2 * len(catalogs), 3, 75, 300 * len(catalogs))
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_snapshot_reuse_and_key_conflict(
     database_client, projects, headers, project_headers, schema
 ):
@@ -133,6 +135,7 @@ def test_snapshot_reuse_and_key_conflict(
     assert submit(database_client, headers, command(["fake_maps"])).status_code == 409
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_missing_cards_and_independent_reporting(
     database_client, projects, headers, schema
 ):
@@ -182,6 +185,7 @@ def test_missing_cards_and_independent_reporting(
     assert get_run(database_client, headers, maps)["check_count"] == 100
 
 
+@pytest.mark.migration
 def test_historical_completed_run_reports_progress_without_deadline(
     database_client, projects, headers, schema
 ):
@@ -217,6 +221,8 @@ def test_historical_completed_run_reports_progress_without_deadline(
     assert read["finished_at"] is not None
 
 
+@pytest.mark.integration
+@pytest.mark.race
 def test_get_run_reads_one_snapshot_across_finalizer_commit(
     database_client, projects, headers, schema
 ):
@@ -302,6 +308,8 @@ def test_get_run_reads_one_snapshot_across_finalizer_commit(
     assert datetime.fromisoformat(after["finished_at"]) >= row.deadline_at
 
 
+@pytest.mark.integration
+@pytest.mark.race
 @pytest.mark.parametrize(
     "left,right,same",
     [
@@ -327,6 +335,8 @@ def test_same_key_race(database_client, projects, headers, schema, left, right, 
     assert counts(schema)[1:3] == (3, 75)
 
 
+@pytest.mark.integration
+@pytest.mark.race
 def test_accept_waits_for_patch(
     database_client, projects, headers, project_headers, monkeypatch
 ):
@@ -366,6 +376,8 @@ def test_accept_waits_for_patch(
         assert run.result(timeout=10).json()["runs"][0]["config_version"] == 2
 
 
+@pytest.mark.integration
+@pytest.mark.race
 def test_grid_insert_race_reuses_complete_cells(schema):
     async def race():
         engine = create_async_engine(database_url(), hide_parameters=True)
@@ -385,6 +397,7 @@ def test_grid_insert_race_reuses_complete_cells(schema):
     assert counts(schema)[1:3] == (1, 49)
 
 
+@pytest.mark.integration(reuse_schema=True)
 @pytest.mark.parametrize(("other_tenant", "other_company"), [(2, 42), (1, 43)])
 def test_missing_project_and_owner_isolation(
     database_client,
@@ -421,6 +434,7 @@ def test_missing_project_and_owner_isolation(
         assert database_client.get(path, headers=other).status_code == 404
 
 
+@pytest.mark.integration
 def test_abort_third_catalog_is_atomic_and_single_calls_are_independent(
     database_client, projects, headers, schema
 ):
@@ -455,6 +469,7 @@ def test_abort_third_catalog_is_atomic_and_single_calls_are_independent(
     assert submit(database_client, headers, command()).status_code == 202
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     "change",
     [
@@ -473,6 +488,7 @@ def test_invalid_run_command(validation_client, headers, change):
     assert submit(validation_client, headers, command() | change).status_code == 422
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     "change",
     [
@@ -493,6 +509,7 @@ def test_invalid_location(validation_client, headers, change):
     assert submit(validation_client, headers, data).status_code == 422
 
 
+@pytest.mark.fast
 def test_endpoint_requires_monolith_scope_and_one_key(
     validation_client, headers, private_key_pem, rsa_key
 ):
@@ -534,6 +551,7 @@ def test_endpoint_requires_monolith_scope_and_one_key(
     assert retired_post.headers["Allow"] == "GET"
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_invalid_job_references(database_client, projects, headers, schema):
     runs = submit(database_client, headers, command()).json()["runs"]
     first, second = runs[:2]
@@ -565,6 +583,7 @@ def test_invalid_job_references(database_client, projects, headers, schema):
                 )
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_planner_rollback_after_insert_and_retry(
     database_client, projects, headers, schema, monkeypatch
 ):
@@ -591,6 +610,7 @@ def test_planner_rollback_after_insert_and_retry(
     assert query(schema, "SELECT id FROM check_jobs ORDER BY id") == before
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_planner_keeps_existing_job_and_counts_complete_plan(
     database_client, projects, headers, schema
 ):

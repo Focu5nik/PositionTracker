@@ -368,18 +368,39 @@ git config --local core.hooksPath .githooks
 | Make | Эквивалент для PowerShell |
 |---|---|
 | `make up` | `docker compose up --build --wait` |
-| `make down` | `docker compose down` |
+| `make down` | `docker compose --profile tests down` |
 | `make logs` | `docker compose logs --tail=100` |
 | `make migrate` | `docker compose exec -T monolith python -m apps.monolith.manage migrate` и `docker compose exec -T tracker python -m alembic upgrade head` |
-| `make test` | `docker compose run --build --rm -T --no-deps -e TRACKER_ENABLE_DEV_WHOAMI=0 monolith python -m pytest` |
+| `make test` | `docker compose run --build --rm -T --no-deps -e TRACKER_ENABLE_DEV_WHOAMI=0 monolith python -m pytest -q --tb=short --no-skips -m fast` |
 | `make lint` | `docker compose run --build --rm -T --no-deps monolith ruff check apps tests` и `docker compose run --rm -T --no-deps monolith mypy` |
-| `make smoke` | Команды из цели `smoke` в [Makefile](Makefile), включая проверку доставки ниже |
+| `make smoke` | Два запуска из [Makefile](Makefile) внутри работающих контейнеров monolith и tracker |
 
-`make test` проверяет HTTP-контракты, изоляцию каталога на SQLite в памяти, токены Tracker и границы транзакции. После `make up` и `make migrate` команда `make smoke` проверяет изоляцию баз, ревизию Alembic и интеграцию сервисов. Сквозной тест v0.9 использует временную схему PostgreSQL, отдельную очередь RabbitMQ и процессы Planner, Dispatcher и Celery. Его можно запустить отдельно.
+### Выбор тестов
+
+Скопируй `.env.example` в `.env` при первом запуске. Для полного прогона используй отдельный Compose-проект со свободными портами. `make test-up` запускает HTTP-сервисы, PostgreSQL, RabbitMQ и Redis и применяет миграции к выбранному проекту. Повтори команду после изменения кода, чтобы обновить контейнеры smoke. Для работающего стека после `make up` и `make migrate` можно сразу вызвать `make test-all`.
 
 ```powershell
-docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 -e RUN_TRACKER_ASYNC_TESTS=1 dispatcher python -m pytest tests/test_tracker_delivery.py
+$env:COMPOSE_PROJECT_NAME = "positiontracker-tests"
+make test-up
+make test-all
+make down
+Remove-Item Env:COMPOSE_PROJECT_NAME
 ```
+
+| Команда | Основной маркер | Что выполняется |
+|---|---|---|
+| `make test` | `fast` | Логика, HTTP-контракты, SQLite, JWT и фикстуры без внешних сервисов |
+| `make test-integration` | `integration` | PostgreSQL Tracker, HTTP из Django, транзакции, Planner, отчёты и outbox |
+| `make test-django-db` | `django_postgres` | Конкурентные записи в отдельном PostgreSQL профиля `tests` на tmpfs |
+| `make test-migrations` | `migration` | Django на SQLite и Alembic на PostgreSQL, переходы с данными и защита отката |
+| `make test-delivery` | `delivery` | RabbitMQ, Redis, Celery, отказы и распределение квот |
+| `make smoke` | `smoke` | DNS, доступность, права БД, ревизия и авторизация из двух контейнеров |
+
+Каждую группу, кроме `smoke`, можно запустить отдельно без `test-up`. На подготовленном стеке `make test-all` выполняет smoke из двух контейнеров, проверяет Django на отдельной БД и запускает четыре совместимые группы в одном процессе pytest. `make test-profile` добавляет к полному прогону замеры pytest.
+
+`make test-e2e`, `make test-chaos` и `make test-race` фильтруют соответствующие группы. Пример точечного запуска — `make test-integration PYTEST_ARGS="-k same_key_race"`. Долгое ожидание команд в RabbitMQ включается через `make test-delivery LONG_WAIT=1`.
+
+Каждому тесту назначается один основной маркер. Общие проверки Compose выполняются из обоих контейнеров, специальные помечаются `tracker_only` или `monolith_only`. См. [ADR-0027](docs/adr/0027-test-classification-and-isolation.md). CI сохраняет JUnit XML по группам. Итоговый статус `verify` объединяет результаты `quality`, `database` и `delivery`.
 
 Для проверки Django на PostgreSQL вне Compose передай `RUN_DJANGO_DB_TESTS=1` и `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, при необходимости `DB_PORT`. Тестовый пользователь Django должен иметь право создать отдельную тестовую БД. Для Tracker передай `RUN_TRACKER_DB_TESTS=1` и параметры `TRACKER_DB_*`. При включённом dev-флаге smoke также проверяет `whoami`.
 

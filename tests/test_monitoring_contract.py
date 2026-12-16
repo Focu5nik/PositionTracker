@@ -5,7 +5,7 @@ from django.test import Client
 
 from apps.monolith.catalog.models import Company, Membership, Tenant
 
-pytestmark = pytest.mark.django_db
+pytestmark = [pytest.mark.django_db, pytest.mark.fast]
 RESOURCE_ID = "b5802c73-b9f7-49b0-964f-c7fee856d963"
 
 

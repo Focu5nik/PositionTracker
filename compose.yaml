@@ -33,7 +33,7 @@ x-app: &app
 
 services:
   postgres:
-    image: postgres:17.12-bookworm@sha256:40865bc877a289da75963d97d72b59633f639fc5af7a4e856bfa3714cae5b536
+    image: &postgres-image postgres:17.12-bookworm@sha256:40865bc877a289da75963d97d72b59633f639fc5af7a4e856bfa3714cae5b536
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Copy .env.example to .env}
       MONOLITH_DB_NAME: ${MONOLITH_DB_NAME:?Set MONOLITH_DB_NAME}
@@ -50,6 +50,23 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+
+  django-test-db:
+    image: *postgres-image
+    profiles: [tests]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Copy .env.example to .env}
+      MONOLITH_DB_USER: ${MONOLITH_DB_USER:?Set MONOLITH_DB_USER}
+      MONOLITH_DB_PASSWORD: ${MONOLITH_DB_PASSWORD:?Set MONOLITH_DB_PASSWORD}
+    tmpfs:
+      - /var/lib/postgresql/data
+    volumes:
+      - ./docker/postgres/test-django.sql:/docker-entrypoint-initdb.d/test-django.sql:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, postgres]
+      interval: 2s
+      timeout: 3s
+      retries: 15
 
   rabbitmq:
     image: rabbitmq:4.4.1-management@sha256:61f90c401a5b5ed2486771973ea92ad66046471eacab9c9149f1a6e091c91677

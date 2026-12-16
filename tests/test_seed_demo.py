@@ -35,6 +35,7 @@ def run_seed():
     return output.getvalue()
 
 
+@pytest.mark.fast
 def test_seed_creates_demo_once_and_preserves_passwords(monkeypatch, demo_passwords):
     output = run_seed()
     tenant = Tenant.objects.get()
@@ -86,6 +87,7 @@ def test_seed_creates_demo_once_and_preserves_passwords(monkeypatch, demo_passwo
     ]
 
 
+@pytest.mark.fast
 def test_owner_username_conflict_keeps_existing_account_intact():
     users = get_user_model().objects
     account = users.create_user(username="demo-owner")
@@ -97,6 +99,7 @@ def test_owner_username_conflict_keeps_existing_account_intact():
     assert not Tenant.objects.exists()
 
 
+@pytest.mark.fast
 def test_viewer_username_conflict_rolls_back_creation(demo_passwords):
     users = get_user_model().objects
     account = users.create_user(username="demo-viewer")
@@ -108,6 +111,7 @@ def test_viewer_username_conflict_rolls_back_creation(demo_passwords):
     assert not Tenant.objects.exists()
 
 
+@pytest.mark.fast
 def test_blank_password_fails_before_creating_demo(monkeypatch, demo_passwords):
     monkeypatch.setenv("DEMO_VIEWER_PASSWORD", "")
     with pytest.raises(CommandError, match="cannot be empty"):
@@ -116,6 +120,8 @@ def test_blank_password_fails_before_creating_demo(monkeypatch, demo_passwords):
     assert not Tenant.objects.exists()
 
 
+@pytest.mark.django_postgres
+@pytest.mark.race
 @pytest.mark.django_db(transaction=True)
 def test_concurrent_seed_creates_one_demo_on_postgresql(monkeypatch, demo_passwords):
     if connection.vendor != "postgresql":

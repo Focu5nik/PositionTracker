@@ -20,9 +20,15 @@ from apps.tracker.src.tracker.providers.contract import (
 from apps.tracker.src.tracker.providers.fake import FakeProvider
 from apps.tracker_contract.auth import PROJECTS_READ_SCOPE, RUNS_WRITE_SCOPE
 
+from .helpers.observations import (
+    FIXTURE,
+    OBSERVED_AT,
+    RecordingProvider,
+    get_check,
+    persisted_check,
+)
 from .helpers.tracker import authorization, command, post_project, submit
 from .helpers.tracker_db import plan, query, run_async
-from .test_tracker_provider import FIXTURE, OBSERVED_AT
 
 
 @pytest.fixture
@@ -51,37 +57,26 @@ def planned_demo(database_client, project_headers, project_payload, private_key_
     return projects, headers, payload, runs
 
 
-def get_check(schema, run_id, case):
-    [row] = query(
-        schema,
-        """SELECT job.id, point.latitude, point.longitude
-        FROM check_jobs AS job
-        JOIN project_keywords AS keyword ON keyword.id = job.keyword_id
-        JOIN geo_points AS point USING (grid_id, row_no, col_no)
-        WHERE job.run_id = :run_id AND job.location_id = :location_id
-            AND keyword.text = :keyword AND job.row_no = :row AND job.col_no = :col""",
-        {"run_id": run_id, **case},
-    )
-    return row
-
-
 @pytest.fixture
-def maps_check(schema, planned_demo):
-    run_id = planned_demo[3]["fake_maps"]
+def maps_check(
+    schema, database_client, project_headers, project_payload, private_key_pem
+):
+    case = FIXTURE["cases"][0]
+    post_project(
+        database_client,
+        project_headers,
+        project_payload
+        | {"keywords": [case["keyword"]], "grid": {"size": 3, "radius_m": 1000}},
+    )
+    payload = command(["fake_maps"])
+    payload["locations"] = payload["locations"][:1]
+    payload["locations"][0]["listings"]["fake_maps"] = "fake_place_101"
+    headers = authorization(private_key_pem, RUNS_WRITE_SCOPE)
+    response = submit(database_client, headers, payload)
+    assert response.status_code == 202, response.text
+    run_id = response.json()["runs"][0]["run_id"]
+    assert run_async(plan(run_id))[0].check_count == 9
     return run_id, get_check(schema, run_id, FIXTURE["cases"][0]).id
-
-
-class RecordingProvider:
-    def __init__(self, adapter, *, before_search=None):
-        self.adapter = adapter
-        self.before_search = before_search
-        self.requests = []
-
-    def search(self, request):
-        self.requests.append(request)
-        if self.before_search is not None:
-            self.before_search()
-        return self.adapter.search(request)
 
 
 def execute(schema, *check_ids, provider, top_n=FIXTURE["top_n"], attempt_no=1):
@@ -97,18 +92,7 @@ def execute(schema, *check_ids, provider, top_n=FIXTURE["top_n"], attempt_no=1):
         ]
 
 
-def persisted_check(schema, check_id):
-    [row] = query(
-        schema,
-        """SELECT job.run_id, job.status, observation.check_id, observation.outcome,
-            observation.rank, observation.observed_at
-        FROM check_jobs AS job LEFT JOIN position_observations AS observation
-            ON observation.check_id = job.id WHERE job.id = :id""",
-        {"id": check_id},
-    )
-    return row
-
-
+@pytest.mark.integration(reuse_schema=True)
 def test_executes_fixture_checks_and_reports_partial_statistics(
     database_client, schema, planned_demo
 ):
@@ -149,6 +133,7 @@ def test_executes_fixture_checks_and_reports_partial_statistics(
     assert response.json().items() >= expected.items()
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_demo_report_matches_golden_fixture(database_client, schema, planned_demo):
     _, headers, _, runs = planned_demo
     run_id = runs["fake_maps"]
@@ -162,6 +147,7 @@ def test_demo_report_matches_golden_fixture(database_client, schema, planned_dem
     assert summary.items() >= FIXTURE["expected_summary"]["demo_run"].items()
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_execution_uses_supplied_search_window(schema, maps_check):
     class StubProvider:
         def search(self, request):
@@ -175,11 +161,12 @@ def test_execution_uses_supplied_search_window(schema, maps_check):
     assert (observation.outcome, observation.rank) == ("FOUND", 1)
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_uses_pinned_inputs_and_fallback_for_other_catalogs(
-    database_client, project_headers, schema, planned_demo, maps_check
+    database_client, project_headers, schema, planned_demo
 ):
     projects, headers, payload, runs = planned_demo
-    _, check_id = maps_check
+    check_id = get_check(schema, runs["fake_maps"], FIXTURE["cases"][0]).id
     response = database_client.patch(
         projects["fake_maps"],
         json={"config_version": 1, "keywords": ["new keyword"]},
@@ -211,6 +198,7 @@ def test_uses_pinned_inputs_and_fallback_for_other_catalogs(
     ]
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_temporary_failure_leaves_pending_then_retry_and_repeat_succeed(
     schema, maps_check
 ):
@@ -234,6 +222,8 @@ def test_temporary_failure_leaves_pending_then_retry_and_repeat_succeed(
     assert first.observed_at == repeated.observed_at == OBSERVED_AT
 
 
+@pytest.mark.integration
+@pytest.mark.race
 def test_concurrent_execution_returns_one_canonical_observation(schema, maps_check):
     _, check_id = maps_check
     ready = Barrier(2)
@@ -256,27 +246,7 @@ def test_concurrent_execution_returns_one_canonical_observation(schema, maps_che
     assert row.observed_at == first.observed_at == second.observed_at
 
 
-def test_failed_commit_rolls_back_success_and_observation(schema, maps_check):
-    _, check_id = maps_check
-    query(
-        schema,
-        """CREATE FUNCTION fail_observation_commit() RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN RAISE EXCEPTION 'simulated observation commit failure'; END $$;
-    """,
-    )
-    query(
-        schema,
-        """CREATE CONSTRAINT TRIGGER fail_observation_commit
-        AFTER INSERT ON position_observations DEFERRABLE INITIALLY DEFERRED
-        FOR EACH ROW EXECUTE FUNCTION fail_observation_commit()
-    """,
-    )
-    with pytest.raises(DBAPIError, match="simulated observation commit failure"):
-        execute(schema, check_id, provider=FakeProvider())
-    row = persisted_check(schema, check_id)
-    assert (row.status, row.check_id) == ("PENDING", None)
-
-
+@pytest.mark.integration(reuse_schema=True)
 @pytest.mark.parametrize(
     "outcome,rank", [("FOUND", None), ("FOUND", 0), ("NO_DATA", 1)]
 )
@@ -295,6 +265,7 @@ def test_database_rejects_inconsistent_rank(schema, maps_check, outcome, rank):
         )
 
 
+@pytest.mark.migration
 def test_observation_migration_round_trip_on_populated_v07(schema, maps_check):
     _, check_id = maps_check
     _, engine, config = schema
@@ -325,6 +296,7 @@ def test_observation_migration_round_trip_on_populated_v07(schema, maps_check):
     assert persisted_check(schema, check_id).status == "SUCCEEDED"
 
 
+@pytest.mark.migration
 def test_observation_run_column_round_trip_preserves_existing_results(
     schema, maps_check
 ):

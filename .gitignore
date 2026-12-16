@@ -10,6 +10,7 @@ ROADMAP.md
 .ruff_cache/
 __pycache__/
 .pytest_cache/
+test-results/
 *.py[cod]
 backend/.coverage
 client/web/dist/

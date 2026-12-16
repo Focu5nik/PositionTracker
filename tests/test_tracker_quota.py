@@ -17,6 +17,7 @@ from apps.tracker.src.tracker.projects.runs.policy import (
 from apps.tracker_contract.catalog import CatalogCode
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     "count,queue_class,rate,seconds",
     [
@@ -31,6 +32,7 @@ def test_size_and_deadline_boundaries(count, queue_class, rate, seconds):
     assert deadline_seconds(count, rate) == seconds
 
 
+@pytest.mark.fast
 def test_unavailable_redis_returns_backoff():
     with socket.socket() as unavailable:
         unavailable.bind(("127.0.0.1", 0))
@@ -49,6 +51,8 @@ def test_unavailable_redis_returns_backoff():
             )
 
 
+@pytest.mark.delivery
+@pytest.mark.race
 @pytest.mark.skipif(
     os.getenv("RUN_TRACKER_ASYNC_TESTS") != "1", reason="requires Redis"
 )

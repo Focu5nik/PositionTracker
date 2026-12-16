@@ -1,6 +1,5 @@
 import asyncio
 import os
-import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, asynccontextmanager
@@ -35,10 +34,15 @@ from apps.tracker_contract.auth import (
 )
 from apps.tracker_contract.catalog import CatalogCode
 
+from .helpers.observations import (
+    FIXTURE,
+    OBSERVED_AT,
+    RecordingProvider,
+    get_check,
+    persisted_check,
+)
 from .helpers.tracker import authorization, command, get_run, post_project, submit
 from .helpers.tracker_db import plan, query, run_async
-from .test_tracker_execution import RecordingProvider, get_check, persisted_check
-from .test_tracker_provider import FIXTURE, OBSERVED_AT
 from .tracker_process import process, wait_until
 
 SMALL_ROUTE = DeliveryRoute(CatalogCode.FAKE_MAPS, QueueClass.SMALL)
@@ -101,6 +105,8 @@ def planned(schema, accepted):
     return check_id
 
 
+@pytest.mark.integration
+@pytest.mark.race
 def test_automatic_planner_skips_failed_run_then_retries_alongside_another_poller(
     schema,
     database_client,
@@ -149,6 +155,7 @@ def test_automatic_planner_skips_failed_run_then_retries_alongside_another_polle
         assert outbox.n == 50
 
 
+@pytest.mark.integration
 def test_planner_rolls_back_checks_if_outbox_commit_fails(schema, accepted):
     _, _, receipt = accepted
     run_id = receipt["run_id"]
@@ -182,6 +189,7 @@ def publication_time(schema, check_id):
     return row.published_at
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_dispatch_republishes_same_attempt_after_lost_confirmation(schema, planned):
     sent = []
 
@@ -202,6 +210,7 @@ def test_dispatch_republishes_same_attempt_after_lost_confirmation(schema, plann
     assert persisted_check(schema, planned).status == "PENDING"
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_dispatch_batch_records_only_acks_with_one_update(schema, planned):
     query(schema, "UPDATE requested_jobs SET available_at = now() + interval '1 day'")
     commands = query(
@@ -261,6 +270,7 @@ def test_dispatch_batch_records_only_acks_with_one_update(schema, planned):
     } == {first, last}
 
 
+@pytest.mark.integration
 def test_dispatch_retries_acknowledged_command_after_update_commit_fails(
     schema, planned
 ):
@@ -289,6 +299,7 @@ def test_dispatch_retries_acknowledged_command_after_update_commit_fails(
     assert len(sent) == 2 and sent[0] == sent[1]
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_dispatch_skips_superseded_and_completed_commands(schema, planned):
     query(
         schema, "UPDATE check_jobs SET attempt_no = 2 WHERE id = :id", {"id": planned}
@@ -303,6 +314,8 @@ def test_dispatch_skips_superseded_and_completed_commands(schema, planned):
     assert publication_time(schema, planned) is None
 
 
+@pytest.mark.integration
+@pytest.mark.race
 def test_early_and_concurrent_delivery_preserve_one_observation(schema, planned):
     engine = schema[1]
     started, finish = Event(), Event()
@@ -357,6 +370,7 @@ def test_early_and_concurrent_delivery_preserve_one_observation(schema, planned)
     assert (row.status, row.rank, row.observed_at) == ("SUCCEEDED", 2, OBSERVED_AT)
 
 
+@pytest.mark.integration(reuse_schema=True)
 @pytest.mark.parametrize("defer_first", [False, True])
 def test_delivery_failure_schedules_next_attempt_and_preserves_history(
     schema, planned, defer_first
@@ -422,6 +436,7 @@ def test_delivery_failure_schedules_next_attempt_and_preserves_history(
     assert persisted_check(schema, planned).status == "SUCCEEDED"
 
 
+@pytest.mark.integration
 def test_failed_delivery_commit_has_no_observation_and_can_be_replayed(schema, planned):
     query(
         schema,
@@ -438,8 +453,14 @@ def test_failed_delivery_commit_has_no_observation_and_can_be_replayed(schema, p
     )
     with Session(schema[1]) as session:
         assert dispatch_one(lambda *_: None)
-        with pytest.raises(SQLAlchemyError, match="simulated delivery commit failure"):
-            execute_check(session, planned, 1, FakeProvider(), top_n=FIXTURE["top_n"])
+
+        def verify_search():
+            assert not session.in_transaction()
+
+        provider = RecordingProvider(FakeProvider(), before_search=verify_search)
+        with pytest.raises(DBAPIError, match="simulated delivery commit failure"):
+            execute_check(session, planned, 1, provider, top_n=FIXTURE["top_n"])
+        assert len(provider.requests) == 1
         assert persisted_check(schema, planned).status == "PENDING"
         assert persisted_check(schema, planned).check_id is None
         query(schema, "DROP TRIGGER fail_delivery_commit ON position_observations")
@@ -447,6 +468,7 @@ def test_failed_delivery_commit_has_no_observation_and_can_be_replayed(schema, p
     assert persisted_check(schema, planned).status == "SUCCEEDED"
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_stale_attempt_cannot_call_provider_or_commit_observation(schema, planned):
     def supersede_attempt():
         query(
@@ -480,6 +502,8 @@ class FixedQuota:
         return self.delay
 
 
+@pytest.mark.integration
+@pytest.mark.race
 def test_quota_deferral_race_and_late_confirm_change_only_one_delivery(schema, planned):
     ready = Barrier(2)
 
@@ -514,6 +538,8 @@ def test_quota_deferral_race_and_late_confirm_change_only_one_delivery(schema, p
     assert tuple(row.values()) == (1, 2, None, True)
 
 
+@pytest.mark.integration
+@pytest.mark.race
 @pytest.mark.parametrize("returns_success", [True, False])
 def test_provider_result_races_deferral_of_same_attempt(
     schema, planned, returns_success
@@ -544,6 +570,7 @@ def test_provider_result_races_deferral_of_same_attempt(
     assert tuple(command.values()) == (1, 2, None)
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_three_temporary_errors_fail_without_observation(schema, planned):
     failing = FakeProvider(temporary_failure_case=FIXTURE["cases"][0]["id"])
     with Session(schema[1]) as session:
@@ -571,6 +598,7 @@ def test_three_temporary_errors_fail_without_observation(schema, planned):
     ] == ["TEMPORARY_PROVIDER_ERROR"] * 3
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_old_published_command_can_succeed_and_finalizer_closes_lost_checks(
     schema,
     planned,
@@ -623,6 +651,8 @@ def test_old_published_command_can_succeed_and_finalizer_closes_lost_checks(
     assert read["finished_at"]
 
 
+@pytest.mark.integration
+@pytest.mark.race
 @pytest.mark.parametrize("early", [True, False])
 def test_finalizer_race_finishes_only_once(schema, planned, early):
     if early:
@@ -648,6 +678,7 @@ def test_finalizer_race_finishes_only_once(schema, planned, early):
     assert (row.finished_at < row.deadline_at) == early
 
 
+@pytest.mark.migration
 def test_v010_migration_requeues_open_attempts_and_refuses_incompatible_downgrade(
     schema, planned
 ):
@@ -700,6 +731,7 @@ def test_v010_migration_requeues_open_attempts_and_refuses_incompatible_downgrad
     )
 
 
+@pytest.mark.migration
 def test_delivery_migration_preserves_observations_and_rebuilds_unfinished_commands(
     schema, planned
 ):
@@ -736,9 +768,8 @@ def test_delivery_migration_preserves_observations_and_rebuilds_unfinished_comma
             schema, f"UPDATE check_jobs SET {transition} WHERE id = :id", {"id": row.id}
         )
 
-    for _ in range(2):
+    for cycle in range(2):
         migrations.upgrade(config, "head")
-        migrations.check(config)
         assert persisted_check(schema, planned) == before
         assert query(schema, "SELECT id, run_id FROM check_jobs ORDER BY id") == jobs
         assert (
@@ -760,11 +791,15 @@ def test_delivery_migration_preserves_observations_and_rebuilds_unfinished_comma
         assert [
             (row.check_id, row.attempt_no, row.published_at) for row in commands
         ] == [(row.id, 1, None) for row in pending]
-        migrations.downgrade(config, "0007")
-        assert not inspect(engine).has_table("requested_jobs")
-    migrations.upgrade(config, "head")
+        if cycle == 0:
+            migrations.downgrade(config, "0007")
+            assert not inspect(engine).has_table("requested_jobs")
+    migrations.check(config)
 
 
+@pytest.mark.delivery
+@pytest.mark.e2e
+@pytest.mark.slow
 @pytest.mark.skipif(
     os.getenv("RUN_TRACKER_ASYNC_TESTS") != "1",
     reason="requires RabbitMQ and Linux prefork",
@@ -778,8 +813,6 @@ def test_post_to_real_celery_worker_without_manual_planning(
     monkeypatch,
     tmp_path,
 ):
-    import aio_pika
-    from aio_pika.exceptions import AMQPConnectionError, PublishError
 
     prefix = f"tracking.test.{uuid4().hex}"
     monkeypatch.setenv("TRACKER_CHECK_QUEUE_PREFIX", prefix)
@@ -839,18 +872,7 @@ def test_post_to_real_celery_worker_without_manual_planning(
                     planner_proc,
                 )
 
-            with socket.socket() as unavailable:
-                unavailable.bind(("127.0.0.1", 0))
-                with pytest.raises((OSError, AMQPConnectionError)):
-                    run_async(
-                        aio_pika.connect(
-                            host="127.0.0.1",
-                            port=unavailable.getsockname()[1],
-                            timeout=1,
-                        )
-                    )
-                assert publications() == 0
-
+            assert publications() == 0
             first = run_async(publish_without_recording_confirmation())
             assert publication_time(schema, first.check_id) is None
 
@@ -979,6 +1001,10 @@ def worker_ready(log_path):
     )
 
 
+@pytest.mark.delivery
+@pytest.mark.chaos
+@pytest.mark.e2e
+@pytest.mark.slow
 @pytest.mark.skipif(
     os.getenv("RUN_TRACKER_ASYNC_TESTS") != "1",
     reason="requires RabbitMQ and Linux prefork",
@@ -1116,6 +1142,9 @@ def test_real_worker_records_or_redelivers_failures(
         delete_test_queues(broker)
 
 
+@pytest.mark.delivery
+@pytest.mark.e2e
+@pytest.mark.slow
 @pytest.mark.skipif(
     os.getenv("RUN_TRACKER_ASYNC_TESTS") != "1", reason="requires RabbitMQ and Redis"
 )

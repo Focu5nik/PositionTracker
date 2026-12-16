@@ -69,6 +69,7 @@ def location_url(location_id):
     return reverse("location-detail", args=[location_id])
 
 
+@pytest.mark.fast
 def test_lists_only_the_requested_company_locations(reader, locations):
     own, _ = locations
     another_company = Company.objects.create(
@@ -87,6 +88,7 @@ def test_lists_only_the_requested_company_locations(reader, locations):
     assert [location["id"] for location in response.json()] == [own.pk]
 
 
+@pytest.mark.fast
 def test_reads_own_location_with_session(reader, locations):
     own, _ = locations
     response = reader.get(location_url(own.pk))
@@ -104,6 +106,7 @@ def test_reads_own_location_with_session(reader, locations):
     }
 
 
+@pytest.mark.fast
 def test_foreign_location_is_indistinguishable_from_missing(reader, locations):
     _, foreign = locations
     missing = reader.get(location_url(foreign.pk + 1))
@@ -115,6 +118,7 @@ def test_foreign_location_is_indistinguishable_from_missing(reader, locations):
     assert response.json() == missing.json()
 
 
+@pytest.mark.fast
 def test_foreign_company_locations_do_not_leak(reader, locations):
     _, foreign = locations
     missing = reader.get(locations_url(foreign.company_id + 1))
@@ -128,6 +132,7 @@ def test_foreign_company_locations_do_not_leak(reader, locations):
     assert response.json() == missing.json() == []
 
 
+@pytest.mark.fast
 def test_access_follows_current_memberships(reader, user, locations):
     own, foreign = locations
     membership = Membership.objects.create(
@@ -144,6 +149,7 @@ def test_access_follows_current_memberships(reader, user, locations):
     assert reader.get(locations_url(own.company_id)).json() == []
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("url_name", ["company-locations", "location-detail"])
 def test_anonymous_requests_require_authentication(url_name, locations):
     own, _ = locations
@@ -153,6 +159,7 @@ def test_anonymous_requests_require_authentication(url_name, locations):
     assert response.status_code == 403
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("url_name", ["company-locations", "location-detail"])
 def test_valid_basic_credentials_cannot_replace_session(user, locations, url_name):
     own, _ = locations
@@ -175,6 +182,7 @@ def test_valid_basic_credentials_cannot_replace_session(user, locations, url_nam
     assert client.get(url).status_code == 200
 
 
+@pytest.mark.fast
 def test_browsable_api_sign_in_and_out_with_csrf(user, locations):
     own, _ = locations
     password = "fixture-password"
@@ -223,6 +231,7 @@ def test_browsable_api_sign_in_and_out_with_csrf(user, locations):
     assert browser.get(company_url).status_code == 403
 
 
+@pytest.mark.fast
 def test_browsable_api_keeps_foreign_locations_private(reader, locations):
     _, foreign = locations
     detail = reader.get(location_url(foreign.pk), HTTP_ACCEPT=BROWSER_ACCEPT)
@@ -235,6 +244,7 @@ def test_browsable_api_keeps_foreign_locations_private(reader, locations):
         assert foreign.name.encode() not in response.content
 
 
+@pytest.mark.fast
 def test_locations_api_is_read_only(reader, locations):
     own, _ = locations
     assert (
@@ -248,6 +258,7 @@ def test_locations_api_is_read_only(reader, locations):
     )
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(("latitude", "longitude"), [(90, -180), (-90, 180)])
 def test_coordinate_boundaries_are_valid(locations, latitude, longitude):
     own, _ = locations
@@ -261,6 +272,7 @@ def test_coordinate_boundaries_are_valid(locations, latitude, longitude):
     assert (own.latitude, own.longitude) == (latitude, longitude)
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -281,6 +293,7 @@ def test_out_of_range_coordinates_are_rejected(locations, field, value):
         own.save(update_fields=[field])
 
 
+@pytest.mark.fast
 def test_membership_is_unique_per_user_and_tenant(reader, user, locations):
     own, _ = locations
     with pytest.raises(IntegrityError), transaction.atomic():
@@ -289,6 +302,7 @@ def test_membership_is_unique_per_user_and_tenant(reader, user, locations):
         )
 
 
+@pytest.mark.fast
 def test_fake_place_id_is_unique_within_a_company(locations):
     own, _ = locations
     branch = Location.objects.create(
@@ -307,6 +321,7 @@ def test_fake_place_id_is_unique_within_a_company(locations):
     )
 
 
+@pytest.mark.fast
 def test_read_returns_null_without_legacy_catalog_listing(reader, locations):
     own, _ = locations
     own.listings.all().delete()
@@ -316,6 +331,8 @@ def test_read_returns_null_without_legacy_catalog_listing(reader, locations):
     assert reader.get(location_url(own.pk)).json()["fake_external_place_id"] is None
 
 
+@pytest.mark.django_postgres
+@pytest.mark.race
 @pytest.mark.django_db(transaction=True)
 def test_concurrent_listing_writes_share_the_company_lock(locations):
     if connection.vendor != "postgresql":

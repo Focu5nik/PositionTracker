@@ -1,7 +1,4 @@
-import json
 from dataclasses import replace
-from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
 
@@ -15,12 +12,9 @@ from apps.tracker.src.tracker.providers.contract import (
 from apps.tracker.src.tracker.providers.fake import FakeProvider
 from apps.tracker_contract.catalog import CatalogCode
 
-FIXTURE = json.loads(
-    (
-        Path(__file__).resolve().parents[1] / "fixtures" / "fake_provider_results.json"
-    ).read_text(encoding="utf-8")
-)
-OBSERVED_AT = datetime(2026, 11, 27, 9, tzinfo=UTC)
+from .helpers.observations import FIXTURE, OBSERVED_AT
+
+pytestmark = pytest.mark.fast
 
 
 def request_for(case):

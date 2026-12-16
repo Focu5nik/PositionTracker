@@ -31,6 +31,7 @@ def payload(project_payload):
     return project_payload
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     "extra",
     [
@@ -58,6 +59,7 @@ def test_project_validation(validation_client, headers, payload, extra):
     )
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     "field", ["company_id", "catalog_code", "location_ids", "schedule"]
 )
@@ -70,6 +72,7 @@ def test_patch_only_accepts_settings(validation_client, headers, field):
     assert response.status_code == 422
 
 
+@pytest.mark.fast
 def test_project_scope(validation_client, private_key_pem, payload):
     for method, path, scopes in (
         ("POST", PROJECTS_PATH, [PROJECTS_READ_SCOPE]),
@@ -86,19 +89,23 @@ def test_project_scope(validation_client, private_key_pem, payload):
         )
 
 
+PROJECT_OR_RUN_ID = "00000000-0000-4000-8000-000000000001"
+
+
+@pytest.mark.fast
 @pytest.mark.parametrize(
     ("method", "path", "scope"),
     [
         ("POST", PROJECTS_PATH, PROJECTS_WRITE_SCOPE),
         ("GET", PROJECTS_PATH, PROJECTS_READ_SCOPE),
-        ("GET", f"{PROJECTS_PATH}/{uuid4()}", PROJECTS_READ_SCOPE),
-        ("PATCH", f"{PROJECTS_PATH}/{uuid4()}", PROJECTS_WRITE_SCOPE),
+        ("GET", f"{PROJECTS_PATH}/{PROJECT_OR_RUN_ID}", PROJECTS_READ_SCOPE),
+        ("PATCH", f"{PROJECTS_PATH}/{PROJECT_OR_RUN_ID}", PROJECTS_WRITE_SCOPE),
         ("POST", INTERNAL_RUNS_PATH, RUNS_WRITE_SCOPE),
-        ("GET", f"{PROJECTS_PATH}/{uuid4()}/runs", PROJECTS_READ_SCOPE),
+        ("GET", f"{PROJECTS_PATH}/{PROJECT_OR_RUN_ID}/runs", PROJECTS_READ_SCOPE),
         ("GET", RUNS_PATH, PROJECTS_READ_SCOPE),
-        ("GET", f"{RUNS_PATH}/{uuid4()}", PROJECTS_READ_SCOPE),
-        ("GET", f"{RUNS_PATH}/{uuid4()}/summary", PROJECTS_READ_SCOPE),
-        ("GET", f"{RUNS_PATH}/{uuid4()}/grid", PROJECTS_READ_SCOPE),
+        ("GET", f"{RUNS_PATH}/{PROJECT_OR_RUN_ID}", PROJECTS_READ_SCOPE),
+        ("GET", f"{RUNS_PATH}/{PROJECT_OR_RUN_ID}/summary", PROJECTS_READ_SCOPE),
+        ("GET", f"{RUNS_PATH}/{PROJECT_OR_RUN_ID}/grid", PROJECTS_READ_SCOPE),
     ],
 )
 def test_company_context_is_required_and_only_accepted_in_jwt(
@@ -120,6 +127,7 @@ def test_company_context_is_required_and_only_accepted_in_jwt(
         }
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("company_id", [None, True, 0, "42", 2**63])
 def test_invalid_signed_company_id_is_unauthorized(
     validation_client, private_key_pem, rsa_key, company_id
@@ -135,6 +143,7 @@ def test_invalid_signed_company_id_is_unauthorized(
     assert response.status_code == 401
 
 
+@pytest.mark.integration(reuse_schema=True)
 @pytest.mark.parametrize(("other_tenant", "other_company"), [(2, 42), (1, 43)])
 def test_project_round_trip_and_scoped_uniqueness(
     database_client, headers, payload, private_key_pem, other_tenant, other_company
@@ -175,6 +184,8 @@ def test_project_round_trip_and_scoped_uniqueness(
     post_project(database_client, headers, payload | {"catalog_code": "fake_directory"})
 
 
+@pytest.mark.integration
+@pytest.mark.race
 def test_concurrent_patch_and_retry(database_client, headers, payload, schema):
     project_path, project = post_project(database_client, headers, payload)
     barrier = Barrier(2, timeout=10)
@@ -209,6 +220,7 @@ def test_concurrent_patch_and_retry(database_client, headers, payload, schema):
         ).scalars().all() == [1000, 1000, 10_000]
 
 
+@pytest.mark.migration
 def test_tracker_migration_rebuilds_empty_schema_and_refuses_legacy_rows(schema):
     _, engine, config = schema
     command.check(config)
@@ -238,6 +250,7 @@ def test_tracker_migration_rebuilds_empty_schema_and_refuses_legacy_rows(schema)
     command.upgrade(config, "head")
 
 
+@pytest.mark.migration
 def test_tracker_downgrade_refuses_new_projects(
     database_client, schema, headers, payload
 ):

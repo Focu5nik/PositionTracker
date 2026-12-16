@@ -58,6 +58,7 @@ def write(browser, method, url, payload, csrf):
     )
 
 
+@pytest.mark.fast
 def test_access_queries_membership_once_per_operation(
     companies, django_assert_num_queries
 ):
@@ -77,6 +78,7 @@ def test_access_queries_membership_once_per_operation(
         get_tracking_company(viewer, company.pk, write=True)
 
 
+@pytest.mark.fast
 def test_access_rejects_anonymous_and_invalid_ids_before_query(
     companies, django_assert_num_queries
 ):
@@ -89,6 +91,7 @@ def test_access_rejects_anonymous_and_invalid_ids_before_query(
                 get_tracking_company(owner, invalid, write=True)
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     "content",
     [
@@ -116,6 +119,7 @@ def test_malformed_patch_conflict_is_a_gateway_error(companies, monkeypatch, con
     assert response.json() == {"detail": "Tracker request failed."}
 
 
+@pytest.mark.fast
 def test_company_list_uses_membership_even_when_tracker_is_disabled(companies):
     company, sibling, foreign, owner, viewer = companies
     url = reverse("company-list")
@@ -133,6 +137,7 @@ def test_company_list_uses_membership_even_when_tracker_is_disabled(companies):
     assert browser.get(url).json() == []
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("detail", [False, True])
 def test_project_head_uses_get_without_body(companies, monkeypatch, detail):
     company, _, _, owner, _ = companies
@@ -159,6 +164,7 @@ def test_project_head_uses_get_without_body(companies, monkeypatch, detail):
     assert calls == ["GET"]
 
 
+@pytest.mark.fast
 def test_denied_requests_never_call_tracker(companies, monkeypatch, project_payload):
     company, sibling, foreign, owner, viewer = companies
 
@@ -231,6 +237,7 @@ def test_denied_requests_never_call_tracker(companies, monkeypatch, project_payl
         assert browser.get(project_url(foreign)).status_code == 404
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     ("method", "attempts"), [("GET", 2), ("POST", 1), ("PATCH", 1)]
 )
@@ -261,6 +268,7 @@ def test_only_project_reads_retry_on_timeout(
     assert called == [method] * attempts
 
 
+@pytest.mark.fast
 def test_project_proxy_checks_tokens_and_response_company(
     companies, monkeypatch, rsa_key
 ):
@@ -311,6 +319,9 @@ def test_project_proxy_checks_tokens_and_response_company(
     assert browser.get(url).status_code == 502
 
 
+@pytest.mark.integration
+@pytest.mark.race
+@pytest.mark.e2e
 @pytest.mark.django_db(transaction=True)
 def test_project_crud_and_concurrent_patch_over_tracker_http(
     companies, tracker_over_http, settings, project_payload

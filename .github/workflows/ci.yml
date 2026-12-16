@@ -1,36 +1,78 @@
 name: CI
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      long_delivery_wait:
+        description: Wait 121 seconds before starting the Celery worker
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  verify:
+  tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [quality, database, delivery]
+    env:
+      REPORTS: "1"
+      PYTEST_ARGS: --durations=10 --durations-min=0.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Prepare local settings
-        run: cp .env.example .env
-      - name: Lint and type check
-        run: make lint
-      - name: Test HTTP endpoints and catalog
-        run: make test
-      - name: Smoke test Compose
+        run: |
+          cp .env.example .env
+          mkdir -p test-results
+      - name: Lint, type check and fast tests
+        if: matrix.suite == 'quality'
+        run: make lint test
+      - name: Migrations, Tracker integration and Django concurrency
+        if: matrix.suite == 'database'
+        run: make test-migrations test-integration test-django-db
+      - name: Smoke, delivery and full stack startup
+        if: matrix.suite == 'delivery'
         shell: bash
+        env:
+          LONG_WAIT: ${{ inputs.long_delivery_wait && '1' || '0' }}
         run: |
           TRACKER_PRIVATE_KEY="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048)"
           TRACKER_PUBLIC_KEY="$(openssl pkey -pubout <<< "$TRACKER_PRIVATE_KEY")"
           export TRACKER_PRIVATE_KEY TRACKER_PUBLIC_KEY TRACKER_ENABLE_DEV_WHOAMI=1
-          docker compose up --wait monolith tracker
-          make migrate
+          make test-up
           docker compose exec -T tracker python -m alembic downgrade base
           docker compose exec -T tracker python -m alembic upgrade head
+          make smoke test-delivery
           docker compose up --wait
-          make smoke
+      - name: Collect smoke reports
+        if: always() && matrix.suite == 'delivery'
+        run: |
+          for service in monolith tracker; do
+            docker compose cp "$service:/tmp/smoke-$service.xml" test-results/ || echo "No report for $service"
+          done
+      - name: Save JUnit results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-${{ matrix.suite }}
+          path: test-results/*.xml
+          retention-days: 7
+          if-no-files-found: warn
       - name: Stop Compose
         if: always()
         run: make down
+
+  verify:
+    needs: tests
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.tests.result }}" = success

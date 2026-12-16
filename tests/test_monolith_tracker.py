@@ -11,7 +11,7 @@ from apps.monolith.catalog.models import Membership, Tenant
 from apps.monolith.integrations.tracker import client as tracker_client
 from apps.monolith.integrations.tracker import tokens as tracker_tokens
 
-pytestmark = pytest.mark.django_db
+pytestmark = [pytest.mark.django_db, pytest.mark.fast]
 TRACKER_URL = "http://tracker:8000/internal/v1/whoami"
 
 

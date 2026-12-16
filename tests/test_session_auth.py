@@ -8,7 +8,7 @@ from apps.monolith.catalog.models import Company, Location, Membership, Tenant
 
 from .helpers.browser import issue_csrf, post_login
 
-pytestmark = pytest.mark.django_db
+pytestmark = [pytest.mark.django_db, pytest.mark.fast]
 
 
 @pytest.fixture

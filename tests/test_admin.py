@@ -13,7 +13,7 @@ from apps.monolith.catalog.models import (
     Tenant,
 )
 
-pytestmark = pytest.mark.django_db
+pytestmark = [pytest.mark.django_db, pytest.mark.fast]
 
 
 def test_superuser_can_sign_in_to_admin_and_add_a_branch():

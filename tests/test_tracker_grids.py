@@ -6,6 +6,8 @@ from apps.tracker.src.tracker.core.db import get_db
 from apps.tracker.src.tracker.main import create_app
 from apps.tracker_contract.auth import PROJECTS_READ_SCOPE, PROJECTS_WRITE_SCOPE
 
+pytestmark = pytest.mark.fast
+
 PREVIEW_PATH = "/api/v1/grids/preview"
 
 

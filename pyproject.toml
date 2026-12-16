@@ -37,6 +37,21 @@ prepend_sys_path = ["%(here)s"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 DJANGO_SETTINGS_MODULE = "tests.django_settings"
+addopts = "--strict-markers"
+markers = [
+    "fast: local contracts, logic and SQLite",
+    "integration: Tracker PostgreSQL and HTTP integration",
+    "django_postgres: Django PostgreSQL concurrency",
+    "migration: Django or Alembic migration checks",
+    "delivery: real RabbitMQ, Celery or Redis",
+    "smoke: deployed Compose services",
+    "tracker_only: smoke from the Tracker container",
+    "monolith_only: smoke from the Django container",
+    "race: concurrent operations",
+    "e2e: cross-process business scenario",
+    "chaos: injected worker failures",
+    "slow: long-running scenario",
+]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]

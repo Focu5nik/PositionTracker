@@ -14,10 +14,13 @@ from django.db import transaction
 
 from apps.monolith.catalog.models import Membership, Tenant
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("RUN_COMPOSE_TESTS") != "1",
-    reason="requires running Compose services",
-)
+pytestmark = [
+    pytest.mark.smoke,
+    pytest.mark.skipif(
+        os.environ.get("RUN_COMPOSE_TESTS") != "1",
+        reason="requires running Compose services",
+    ),
+]
 
 
 @pytest.fixture
@@ -72,6 +75,7 @@ def test_rabbitmq_management_is_available_and_requires_login():
         assert response.code == 401
 
 
+@pytest.mark.tracker_only
 @pytest.mark.skipif(
     "TRACKER_DB_NAME" not in os.environ, reason="runs in the Tracker container"
 )
@@ -85,6 +89,7 @@ def test_tracker_alembic_revision_is_current(db_credentials):
         ]
 
 
+@pytest.mark.tracker_only
 @pytest.mark.skipif(
     "TRACKER_DB_NAME" not in os.environ, reason="runs in the Tracker container"
 )
@@ -97,13 +102,19 @@ def test_tracker_dev_identity_requires_a_bearer_over_http():
         assert response.code == expected_status
 
 
+@pytest.mark.monolith_only
 @pytest.mark.skipif(
-    os.environ.get("DJANGO_SETTINGS_MODULE") != "apps.monolith.config.settings"
-    or os.environ.get("TRACKER_ENABLE_DEV_WHOAMI") != "1",
-    reason="requires the monolith Compose database and dev integration",
+    os.environ.get("DJANGO_SETTINGS_MODULE") != "apps.monolith.config.settings",
+    reason="requires the monolith Compose database",
 )
 def test_monolith_issues_tracker_identity_after_browser_login(django_db_blocker):
     assert "TRACKER_PUBLIC_KEY" not in os.environ
+    if os.environ.get("TRACKER_ENABLE_DEV_WHOAMI") != "1":
+        with pytest.raises(HTTPError) as failure:
+            urlopen("http://monolith:8000/api/v1/tenants/1/tracker/whoami", timeout=5)
+        with failure.value as response:
+            assert response.code == 404
+        return
     username = "compose-whoami-" + secrets.token_hex(8)
     password = secrets.token_urlsafe(32)
     with django_db_blocker.unblock():

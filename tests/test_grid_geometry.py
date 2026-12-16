@@ -7,6 +7,8 @@ from geographiclib.geodesic import Geodesic
 
 from apps.tracker.src.tracker.grids.geometry import build_grid
 
+pytestmark = pytest.mark.fast
+
 
 @pytest.mark.parametrize("size", [3, 5, 7])
 @pytest.mark.parametrize("location_id", [101, 102, 103])

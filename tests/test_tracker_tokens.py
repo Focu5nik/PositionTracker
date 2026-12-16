@@ -9,6 +9,8 @@ from cryptography.hazmat.primitives.serialization import (
 
 from apps.monolith.integrations.tracker import tokens as tracker_tokens
 
+pytestmark = pytest.mark.fast
+
 
 @pytest.mark.parametrize(
     ("tenant_id", "company_id", "scopes"),

@@ -48,6 +48,7 @@ def report(client, headers, run_id, part):
     return read(client, headers, f"{RUNS_PATH}/{run_id}/{part}")
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_project_history_keyset(database_client, schema, project, headers):
     path = f"{PROJECTS_PATH}/{project['id']}/runs"
     assert read(database_client, headers, path) == {
@@ -78,6 +79,7 @@ def test_project_history_keyset(database_client, schema, project, headers):
         )
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_report_resources_enforce_tenant_and_read_scope(
     database_client, project, headers, private_key_pem
 ):
@@ -99,6 +101,7 @@ def test_report_resources_enforce_tenant_and_read_scope(
         assert database_client.get(path, headers=write_only).status_code == 403
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_grid_uses_pinned_version_and_only_its_run_checks(
     database_client, schema, project, headers, project_headers
 ):
@@ -148,6 +151,7 @@ def test_grid_uses_pinned_version_and_only_its_run_checks(
         )
 
 
+@pytest.mark.integration(reuse_schema=True)
 def test_empty_completed_run(database_client, project, headers):
     locations = command(["fake_maps"])["locations"][:1]
     locations[0]["listings"] = {}
@@ -163,6 +167,7 @@ def test_empty_completed_run(database_client, project, headers):
     assert grid["skipped_location_ids"] == [101]
 
 
+@pytest.mark.integration(reuse_schema=True)
 @pytest.mark.parametrize("outcome", ["NOT_FOUND", "NO_DATA", "AMBIGUOUS"])
 def test_report_with_no_found_position(
     database_client, schema, project, headers, outcome
@@ -188,6 +193,8 @@ def test_report_with_no_found_position(
     }
 
 
+@pytest.mark.integration
+@pytest.mark.race
 @pytest.mark.parametrize("part", ["summary", "grid"])
 def test_report_snapshot_across_finalizer_commit(
     database_client, schema, project, headers, part
@@ -245,6 +252,7 @@ def test_report_snapshot_across_finalizer_commit(
         }
 
 
+@pytest.mark.migration
 def test_run_history_index_round_trip_with_data(
     database_client, schema, project, headers
 ):
@@ -274,6 +282,7 @@ def test_run_history_index_round_trip_with_data(
     migrations.check(config)
 
 
+@pytest.mark.migration
 def test_observation_tenant_round_trip_uses_project_owner(
     database_client, schema, project, project_payload, headers, private_key_pem
 ):
