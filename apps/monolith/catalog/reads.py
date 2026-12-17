@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from decimal import Decimal
 
-from django.db.models import FilteredRelation, OuterRef, Q, QuerySet, Subquery
+from django.db.models import Exists, FilteredRelation, OuterRef, Q, QuerySet, Subquery
 
 from apps.tracker_contract.catalog import CatalogCode
 
@@ -17,6 +17,13 @@ class CompanyMembership:
 
 def member_companies(user_id: int) -> QuerySet[Company]:
     return Company.objects.filter(tenant__membership__user_id=user_id)
+
+
+def companies_with_ownership(user_id: int) -> QuerySet[Company]:
+    ownership = Membership.objects.filter(
+        user_id=user_id, tenant_id=OuterRef("tenant_id"), role=Membership.Role.OWNER
+    )
+    return member_companies(user_id).annotate(is_owner=Exists(ownership))
 
 
 def member_locations_with_listing(user_id: int) -> QuerySet[Location]:

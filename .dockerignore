@@ -3,6 +3,7 @@
 !uv.lock
 !apps/
 !apps/**/*.py
+apps/frontend/
 !apps/tracker/migrations/script.py.mako
 !tests/
 !tests/**/*.py

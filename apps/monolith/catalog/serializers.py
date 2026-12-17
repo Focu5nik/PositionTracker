@@ -1,12 +1,14 @@
-from rest_framework.serializers import CharField, ModelSerializer
+from rest_framework.serializers import BooleanField, CharField, ModelSerializer
 
 from .models import Company, Location
 
 
 class CompanySerializer(ModelSerializer):
+    is_owner = BooleanField(read_only=True)
+
     class Meta:
         model = Company
-        fields = ("id", "name")
+        fields = ("id", "name", "is_owner")
         read_only_fields = fields
 
 

@@ -7,7 +7,7 @@ from rest_framework.generics import GenericAPIView, ListAPIView, RetrieveAPIView
 from rest_framework.renderers import BrowsableAPIRenderer, JSONRenderer
 
 from .models import Company, Location
-from .reads import member_companies, member_locations_with_listing
+from .reads import companies_with_ownership, member_locations_with_listing
 from .serializers import CompanySerializer, LocationSerializer
 
 
@@ -17,7 +17,7 @@ class CompanyList(ListAPIView):
     serializer_class = CompanySerializer
 
     def get_queryset(self) -> QuerySet[Company]:
-        return member_companies(self.request.user.pk).order_by("pk")
+        return companies_with_ownership(self.request.user.pk).order_by("pk")
 
 
 class LocationReadView(GenericAPIView):

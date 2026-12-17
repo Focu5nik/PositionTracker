@@ -28,8 +28,10 @@ docker compose exec -T monolith python -m apps.monolith.manage migrate
 
 | Сервис | Имя в сети Compose | Адрес с хоста |
 |---|---|---|
-| Django | `monolith:8000` | `http://localhost:8000` |
-| FastAPI | `tracker:8000` | `http://localhost:8001` |
+| Шлюз | `gateway:80` | `http://localhost:8000` |
+| Кабинет владельца | `frontend:80` | [Открыть кабинет](http://localhost:8000/monitoring/) |
+| Django | `monolith:8000` | через шлюз, включая `/api/` и `/admin/` |
+| FastAPI | `tracker:8000` | только с `compose.diagnostics.yaml` |
 | PostgreSQL | `postgres:5432` | — |
 | RabbitMQ | `rabbitmq:5672` | `http://localhost:15672` для веб-интерфейса |
 | Redis | `redis:6379` | — |
@@ -40,13 +42,35 @@ docker compose exec -T monolith python -m apps.monolith.manage migrate
 
 Если `.env` создан ранее, добавь в него четыре параметра имён из `.env.example`. Для существующего тома укажи имена уже созданных баз и ролей. Изменение имён в `.env` применяется при инициализации пустого кластера. Для переименования существующих баз и ролей сначала выполни `ALTER DATABASE ... RENAME TO ...` и `ALTER ROLE ... RENAME TO ...` при остановленных приложениях, затем обнови `.env` и пересоздай контейнеры. После переименования роли проверь её пароль, поскольку PostgreSQL сбрасывает MD5-пароль при смене имени роли.
 
-Проверь оба приложения. `/health/live` проверяет HTTP-процесс, `/health/ready` — возможность выполнить `SELECT 1` в своей БД. При недоступной БД `/health/ready` возвращает `503`.
+Проверь Django через шлюз. `/health/live` проверяет HTTP-процесс, `/health/ready` — возможность выполнить `SELECT 1` в своей БД. При недоступной БД `/health/ready` возвращает `503`.
 
 ```powershell
 curl.exe --fail --silent --show-error http://localhost:8000/health/live
 curl.exe --fail --silent --show-error http://localhost:8000/health/ready
+docker compose exec -T tracker python -c "from urllib.request import urlopen; print(urlopen('http://127.0.0.1:8000/health/ready').status)"
+```
+
+Для временного доступа к Tracker с хоста подключи файл диагностики. Последняя команда снова закрывает порт.
+
+```powershell
+docker compose -f compose.yaml -f compose.diagnostics.yaml up -d --wait tracker
 curl.exe --fail --silent --show-error http://localhost:8001/health/live
 curl.exe --fail --silent --show-error http://localhost:8001/health/ready
+docker compose up -d --force-recreate --no-deps --wait tracker
+```
+
+## Кабинет владельца
+
+Для запуска только кабинета и Django выполни `docker compose up --build --wait gateway`, затем `docker compose exec -T monolith python -m apps.monolith.manage migrate`. При переходе со старого Compose пересоздай также запущенный Tracker командой `docker compose up -d --wait tracker`, чтобы убрать прежнюю публикацию порта. Параметр `MONOLITH_PORT` теперь задаёт порт шлюза. [ADR-0031](docs/adr/0031-owner-gateway.md)
+
+После [создания демо-данных](#демо-данные-и-админка) открой [кабинет](http://localhost:8000/monitoring/) и войди как `demo-owner`. Единственная компания откроется автоматически. При нескольких компаниях выбери одну из списка. Формат прямой ссылки — `/monitoring/?company_id=<id>`. Пользователь без компаний в роли владельца видит сообщение о правах и кнопку выхода. Доступны вход, выбор компании, восстановление сессии и выход.
+
+Для браузерных тестов нужны Node.js 24, Chrome и запущенный шлюз с демо-данными. В текущей оболочке задай `DEMO_OWNER_PASSWORD` и `DEMO_VIEWER_PASSWORD` со значениями, использованными в `seed_demo`. При нестандартном порте задай также `MONOLITH_PORT`. Из корня проекта выполни
+
+```powershell
+npm ci --prefix apps/frontend
+npm --prefix apps/frontend run build
+npm --prefix apps/frontend test
 ```
 
 ## Ключи сервисных токенов Tracker
@@ -144,7 +168,7 @@ Tracker `0004` перестраивает пустую схему после `00
 
 Для проектов, запусков, отчётов и включённого dev-маршрута `whoami` используй `Accept: application/json`, `Accept: */*` или опусти заголовок. Если клиент запрашивает только HTML или XML, DRF возвращает `406`. После входа `OPTIONS` возвращает метаданные маршрута. Заголовок `Allow` перечисляет поддерживаемые методы. Права на конкретную операцию проверяются при её вызове. Для неподдерживаемого метода при допустимом формате и пройденной проверке CSRF без сессии вернётся `403`, после входа — `405`.
 
-Войди как `demo-owner` с помощью [примера PowerShell](#чтение-филиалов-из-powershell). `GET /api/v1/companies` возвращает массив доступных по членству компаний с полями `id` и `name`. Проекты выбранной компании доступны на `/api/v1/companies/{company_id}/tracking-projects`. `GET` возвращает список, `POST` создаёт проект и возвращает `201` с адресом проекта в `Location`. Добавь `/{project_id}` к пути, чтобы прочитать проект через `GET` или изменить его через `PATCH`. Выполни команды ниже до выхода из сессии.
+Войди как `demo-owner` с помощью [примера PowerShell](#чтение-филиалов-из-powershell). `GET /api/v1/companies` возвращает массив доступных по членству компаний с полями `id`, `name` и `is_owner`. Последнее поле показывает, является ли пользователь владельцем в tenant этой компании. Проекты выбранной компании доступны на `/api/v1/companies/{company_id}/tracking-projects`. `GET` возвращает список, `POST` создаёт проект и возвращает `201` с адресом проекта в `Location`. Добавь `/{project_id}` к пути, чтобы прочитать проект через `GET` или изменить его через `PATCH`. Выполни команды ниже до выхода из сессии.
 
 ```powershell
 $projectsUrl = "$base/api/v1/companies/$companyId/tracking-projects"
@@ -434,6 +458,7 @@ Remove-Item Env:COMPOSE_PROJECT_NAME
 ## Материалы проекта
 
 - [Спецификация](docs/product-spec.md) содержит сценарий, Mermaid-диаграммы, правила ранжирования и критерии приёмки.
+- [Эскизы интерфейса и интерактивный прототип](docs/frontend/README.md) показывают выбор запуска, ход проверок и отчёт на карте.
 - [Архитектурные решения](docs/adr/) описывают границы Django и FastAPI, источник отчётов и доставку команд.
 - [Филиалы](fixtures/companies.json) и [эталонные выдачи](fixtures/fake_provider_results.json) задают входы и ожидаемые метрики.
 - [История изменений](CHANGELOG.md).

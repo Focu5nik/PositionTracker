@@ -129,12 +129,31 @@ def test_company_list_uses_membership_even_when_tracker_is_disabled(companies):
     response = browser.get(url)
     assert response.status_code == 200
     assert response.json() == [
-        {"id": company.pk, "name": company.name},
-        {"id": sibling.pk, "name": sibling.name},
+        {"id": company.pk, "name": company.name, "is_owner": False},
+        {"id": sibling.pk, "name": sibling.name, "is_owner": False},
     ]
     assert "no-store" in response.headers["Cache-Control"]
     Membership.objects.filter(user=viewer).delete()
     assert browser.get(url).json() == []
+
+
+@pytest.mark.fast
+def test_ownership_is_scoped_to_user_and_tenant(companies, django_assert_num_queries):
+    company, sibling, foreign, owner, viewer = companies
+    Membership.objects.create(
+        user=owner, tenant=foreign.tenant, role=Membership.Role.VIEWER
+    )
+    Membership.objects.create(
+        user=viewer, tenant=foreign.tenant, role=Membership.Role.OWNER
+    )
+    browser, _ = signed_in(owner)
+    with django_assert_num_queries(3):
+        response = browser.get(reverse("company-list"))
+    assert response.json() == [
+        {"id": company.pk, "name": company.name, "is_owner": True},
+        {"id": sibling.pk, "name": sibling.name, "is_owner": True},
+        {"id": foreign.pk, "name": foreign.name, "is_owner": False},
+    ]
 
 
 @pytest.mark.fast

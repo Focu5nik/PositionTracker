@@ -349,8 +349,8 @@ def test_v013_company_acceptance(owner_branch, tracker_over_http, settings):
     companies = browser.get("/api/v1/companies")
     assert companies.status_code == 200
     assert companies.json() == [
-        {"id": company.pk, "name": company.name},
-        {"id": sibling.pk, "name": sibling.name},
+        {"id": company.pk, "name": company.name, "is_owner": True},
+        {"id": sibling.pk, "name": sibling.name, "is_owner": True},
     ]
     company_id = companies.json()[0]["id"]
     base = f"/api/v1/companies/{company_id}"

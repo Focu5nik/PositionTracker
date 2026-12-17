@@ -109,8 +109,31 @@ services:
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY}
       TRACKER_ENABLE_DEV_WHOAMI: ${TRACKER_ENABLE_DEV_WHOAMI:-0}
       TRACKER_PRIVATE_KEY: ${TRACKER_PRIVATE_KEY:-}
+
+  frontend:
+    build: ./apps/frontend
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1/monitoring/]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  gateway:
+    image: nginx:1.30-alpine
+    depends_on:
+      frontend:
+        condition: service_healthy
+      monolith:
+        condition: service_healthy
     ports:
-      - "127.0.0.1:${MONOLITH_PORT:-8000}:8000"
+      - "127.0.0.1:${MONOLITH_PORT:-8000}:80"
+    volumes:
+      - ./infra/gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1/health/ready]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   tracker:
     <<: *app
@@ -120,8 +143,6 @@ services:
       TEST_OTHER_DB_NAME: ${MONOLITH_DB_NAME:?Set MONOLITH_DB_NAME}
       TRACKER_ENABLE_DEV_WHOAMI: ${TRACKER_ENABLE_DEV_WHOAMI:-0}
       TRACKER_PUBLIC_KEY: ${TRACKER_PUBLIC_KEY:-}
-    ports:
-      - "127.0.0.1:${TRACKER_PORT:-8001}:8000"
 
   tracker-migrate:
     <<: *image

@@ -1,0 +1,4 @@
+services:
+  tracker:
+    ports:
+      - "127.0.0.1:${TRACKER_PORT:-8001}:8000"

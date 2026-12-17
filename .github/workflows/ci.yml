@@ -52,6 +52,15 @@ jobs:
           docker compose exec -T tracker python -m alembic upgrade head
           make smoke test-delivery
           docker compose up --wait
+      - name: Owner login through gateway
+        if: matrix.suite == 'delivery'
+        run: |
+          npm ci --prefix apps/frontend --no-audit --no-fund
+          DEMO_OWNER_PASSWORD="$(openssl rand -hex 24)"
+          DEMO_VIEWER_PASSWORD="$(openssl rand -hex 24)"
+          export DEMO_OWNER_PASSWORD DEMO_VIEWER_PASSWORD
+          docker compose exec -T -e DEMO_OWNER_PASSWORD -e DEMO_VIEWER_PASSWORD monolith python -m apps.monolith.manage seed_demo
+          npm --prefix apps/frontend test
       - name: Collect smoke reports
         if: always() && matrix.suite == 'delivery'
         run: |
