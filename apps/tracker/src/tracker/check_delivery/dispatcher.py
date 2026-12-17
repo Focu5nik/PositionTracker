@@ -6,6 +6,8 @@ from collections import Counter
 from collections.abc import Awaitable, Callable
 
 from aio_pika.exceptions import AMQPError, ChannelInvalidStateError
+from redis import RedisError
+from redis.asyncio import Redis as AsyncRedis
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -15,6 +17,7 @@ from ..core.db import database_url
 from ..jobs.outbox import DeliveryCommand, DeliveryRoute, mark_published, next_commands
 from ..projects.runs.policy import CatalogCapacity, QueueClass, catalog_capacities
 from .publisher import PublishUnconfirmed, connect_publisher
+from .quota import dispatcher_redis, pause_remaining
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +88,7 @@ async def dispatch_catalog(
     catalog: CatalogCode,
     capacity: CatalogCapacity,
     stopping: asyncio.Event,
+    redis: AsyncRedis,
 ) -> None:
     queue_class = QueueClass.SMALL
     while not stopping.is_set():
@@ -93,6 +97,20 @@ async def dispatch_catalog(
             async with connect_publisher(catalog) as publisher:
                 idle_turns = 0
                 while not stopping.is_set():
+                    try:
+                        pause = await pause_remaining(redis, catalog)
+                    except RedisError as exc:
+                        log.warning(
+                            "Pause check failed catalog=%s error=%s",
+                            catalog,
+                            type(exc).__name__,
+                        )
+                        pause = RETRY_DELAY
+                    if stopping.is_set():
+                        break
+                    if pause > 0:
+                        await wait_or_stop(stopping, pause)
+                        continue
                     route = DeliveryRoute(catalog, queue_class)
                     queue_class = (
                         QueueClass.BULK
@@ -136,9 +154,11 @@ async def serve() -> None:
     for signum in signals:
         loop.add_signal_handler(signum, stopping.set)
     try:
-        async with asyncio.TaskGroup() as group:
+        async with dispatcher_redis() as redis, asyncio.TaskGroup() as group:
             tasks = [
-                group.create_task(dispatch_catalog(sessions, catalog, rate, stopping))
+                group.create_task(
+                    dispatch_catalog(sessions, catalog, rate, stopping, redis)
+                )
                 for catalog, rate in rates.items()
             ]
             await stopping.wait()

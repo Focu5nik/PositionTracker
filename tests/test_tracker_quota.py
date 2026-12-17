@@ -1,6 +1,7 @@
 import os
 import socket
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -8,13 +9,22 @@ from redis import Redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 
-from apps.tracker.src.tracker.check_delivery.quota import RedisQuota
+from apps.tracker.src.tracker.check_delivery import quota as quota_module
+from apps.tracker.src.tracker.check_delivery.quota import (
+    QuotaDecision,
+    QuotaStatus,
+    RedisQuota,
+    dispatcher_redis,
+    pause_remaining,
+)
 from apps.tracker.src.tracker.projects.runs.policy import (
     QueueClass,
     deadline_seconds,
     size_class,
 )
 from apps.tracker_contract.catalog import CatalogCode
+
+from .helpers.tracker_db import run_async
 
 
 @pytest.mark.fast
@@ -33,6 +43,48 @@ def test_size_and_deadline_boundaries(count, queue_class, rate, seconds):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize(
+    "last,expected",
+    [
+        (QuotaDecision(QuotaStatus.ALLOWED, 0), 0),
+        (QuotaDecision(QuotaStatus.RATE_LIMITED, 0.001), 0.001),
+        (QuotaDecision(QuotaStatus.PAUSED, 0.1), 0.1),
+        (QuotaDecision(QuotaStatus.UNAVAILABLE, 5.2), 5.2),
+    ],
+)
+def test_worker_rechecks_slot_with_one_shared_wait_budget(monkeypatch, last, expected):
+    worker = RedisQuota(Mock())
+    worker.acquire = Mock(
+        side_effect=[
+            QuotaDecision(QuotaStatus.RATE_LIMITED, 1),
+            QuotaDecision(QuotaStatus.RATE_LIMITED, 0.5),
+            last,
+        ]
+    )
+    sleeps = []
+    monkeypatch.setattr(quota_module, "monotonic", lambda: sum(sleeps))
+    monkeypatch.setattr(quota_module, "sleep", sleeps.append)
+    assert worker.wait_seconds(CatalogCode.FAKE_MAPS, QueueClass.SMALL) == expected
+    assert sleeps == [1, 0.5]
+    assert worker.acquire.call_count == 3
+
+
+@pytest.mark.fast
+def test_short_catalog_pause_interrupts_slot_wait(monkeypatch):
+    worker = RedisQuota(Mock())
+    worker.acquire = Mock(
+        side_effect=[
+            QuotaDecision(QuotaStatus.RATE_LIMITED, 0.2),
+            QuotaDecision(QuotaStatus.PAUSED, 0.1),
+        ]
+    )
+    sleeps = []
+    monkeypatch.setattr(quota_module, "sleep", sleeps.append)
+    assert worker.wait_seconds(CatalogCode.FAKE_MAPS, QueueClass.SMALL) == 0.1
+    assert sleeps == [0.2]
+
+
+@pytest.mark.fast
 def test_unavailable_redis_returns_backoff():
     with socket.socket() as unavailable:
         unavailable.bind(("127.0.0.1", 0))
@@ -42,13 +94,11 @@ def test_unavailable_redis_returns_backoff():
             socket_connect_timeout=0.2,
             retry=Retry(NoBackoff(), 0),
         ) as client:
-            assert (
-                5
-                <= RedisQuota(client).wait_seconds(
-                    CatalogCode.FAKE_MAPS, QueueClass.SMALL
-                )
-                <= 5.5
+            decision = RedisQuota(client).acquire(
+                CatalogCode.FAKE_MAPS, QueueClass.SMALL
             )
+            assert decision.status == QuotaStatus.UNAVAILABLE
+            assert 5 <= decision.delay <= 5.5
 
 
 @pytest.mark.delivery
@@ -71,14 +121,20 @@ def test_real_redis_shares_quota_between_replicas_and_catalogs():
 
         def take(index):
             quota = first if index % 2 else second
-            return quota.wait_seconds(CatalogCode.FAKE_MAPS, QueueClass.BULK)
+            return quota.acquire(CatalogCode.FAKE_MAPS, QueueClass.BULK).delay
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             waits = list(pool.map(take, range(20)))
         assert waits.count(0) == 5
         assert all(0 <= delay <= 1 for delay in waits)
-        assert first.wait_seconds(CatalogCode.YANDEX_MAPS, QueueClass.SMALL) == 0
-        assert first.wait_seconds(CatalogCode.FAKE_MAPS, QueueClass.SMALL) > 0
+        assert (
+            first.acquire(CatalogCode.YANDEX_MAPS, QueueClass.SMALL).status
+            == QuotaStatus.ALLOWED
+        )
+        assert (
+            first.acquire(CatalogCode.FAKE_MAPS, QueueClass.SMALL).status
+            == QuotaStatus.RATE_LIMITED
+        )
 
         client.delete(bulk_starts)
         client.zadd(bulk_starts, {f"expired-{index}": 0 for index in range(5)})
@@ -86,7 +142,7 @@ def test_real_redis_shares_quota_between_replicas_and_catalogs():
         assert [take(0) for _ in range(3)].count(0) == 2
         assert client.zscore(bulk_starts, "expired-0") is None
         small = [
-            first.wait_seconds(CatalogCode.FAKE_MAPS, QueueClass.SMALL)
+            first.acquire(CatalogCode.FAKE_MAPS, QueueClass.SMALL).delay
             for _ in range(4)
         ]
         assert small.count(0) == 3
@@ -112,6 +168,16 @@ def test_concurrent_pauses_keep_longest_delay_for_both_classes():
             longer.result()
             shorter.result()
         second.pause(catalog, 2)
+
+        async def read_pauses():
+            async with dispatcher_redis() as redis:
+                assert 55 < await pause_remaining(redis, catalog, namespace) <= 60
+                assert (
+                    await pause_remaining(redis, CatalogCode.FAKE_MAPS, namespace) == 0
+                )
+
+        run_async(read_pauses())
+        assert first.acquire(catalog, QueueClass.SMALL).status == QuotaStatus.PAUSED
         assert 55 < first.wait_seconds(catalog, QueueClass.SMALL) <= 60
         assert 55 < second.wait_seconds(catalog, QueueClass.BULK) <= 60
         assert first.wait_seconds(CatalogCode.FAKE_MAPS, QueueClass.BULK) == 0

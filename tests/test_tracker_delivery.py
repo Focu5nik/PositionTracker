@@ -7,6 +7,7 @@ from dataclasses import replace
 from importlib import reload
 from threading import Barrier, Event
 from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import httpx2
@@ -19,7 +20,13 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
+from apps.tracker.src.tracker.check_delivery import quota as quota_module
 from apps.tracker.src.tracker.check_delivery.dispatcher import dispatch_batch
+from apps.tracker.src.tracker.check_delivery.quota import (
+    QuotaDecision,
+    QuotaStatus,
+    RedisQuota,
+)
 from apps.tracker.src.tracker.core.db import database_url
 from apps.tracker.src.tracker.jobs.execution import execute_check
 from apps.tracker.src.tracker.jobs.outbox import DeliveryRoute, next_commands
@@ -500,6 +507,48 @@ class FixedQuota:
         if self.ready is not None:
             self.ready.wait(timeout=5)
         return self.delay
+
+
+@pytest.mark.integration
+@pytest.mark.race
+@pytest.mark.parametrize("superseded", [False, True])
+def test_slot_wait_preserves_delivery_and_rechecks_after_waking(
+    schema, planned, monkeypatch, superseded
+):
+    assert dispatch_one(lambda _: None)
+    provider = RecordingProvider(FakeProvider())
+    worker = RedisQuota(Mock())
+    worker.acquire = Mock(
+        side_effect=[
+            QuotaDecision(QuotaStatus.RATE_LIMITED, 0.1),
+            QuotaDecision(QuotaStatus.ALLOWED, 0),
+        ]
+    )
+
+    def wait(delay):
+        assert delay == 0.1
+        assert not session.in_transaction()
+        if superseded:
+            with Session(schema[1]) as duplicate:
+                execute_check(
+                    duplicate, planned, 1, provider, top_n=10, quota=FixedQuota(5)
+                )
+
+    monkeypatch.setattr(quota_module, "sleep", wait)
+    with Session(schema[1]) as session:
+        result = execute_check(session, planned, 1, provider, top_n=10, quota=worker)
+    assert (result is None) == superseded
+    assert len(provider.requests) == (0 if superseded else 1)
+    [delivery] = query(
+        schema,
+        """
+        SELECT attempt_no, delivery_no, published_at IS NOT NULL AS published
+        FROM requested_jobs WHERE check_id = :id
+        """,
+        {"id": planned},
+    )
+    expected = (1, 2, False) if superseded else (1, 1, True)
+    assert tuple(delivery.values()) == expected
 
 
 @pytest.mark.integration
