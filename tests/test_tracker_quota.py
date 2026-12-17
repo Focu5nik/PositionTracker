@@ -85,6 +85,28 @@ def test_short_catalog_pause_interrupts_slot_wait(monkeypatch):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize(
+    "reply,expected",
+    [
+        ([b"rate_limited", 200], QuotaDecision(QuotaStatus.RATE_LIMITED, 0.2)),
+        (["allowed", 0], QuotaDecision(QuotaStatus.ALLOWED, 0)),
+    ],
+)
+def test_acquire_reads_redis_list(reply, expected):
+    worker = RedisQuota(Mock())
+    worker.script.return_value = reply
+    assert worker.acquire(CatalogCode.FAKE_MAPS, QueueClass.SMALL) == expected
+
+
+@pytest.mark.fast
+def test_acquire_rejects_reversed_redis_fields():
+    worker = RedisQuota(Mock())
+    worker.script.return_value = [200, b"rate_limited"]
+    with pytest.raises(ValueError, match="Invalid Redis quota response"):
+        worker.acquire(CatalogCode.FAKE_MAPS, QueueClass.SMALL)
+
+
+@pytest.mark.fast
 def test_unavailable_redis_returns_backoff():
     with socket.socket() as unavailable:
         unavailable.bind(("127.0.0.1", 0))

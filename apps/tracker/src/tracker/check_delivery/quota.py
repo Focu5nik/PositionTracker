@@ -135,7 +135,7 @@ class RedisQuota:
         prefix = f"{self.namespace}:{{{catalog}}}"
         try:
             status, milliseconds = cast(
-                tuple[bytes | str, int],
+                list[bytes | str | int],
                 self.script(
                     keys=[
                         f"{prefix}:{queue_class}:starts",
@@ -149,6 +149,8 @@ class RedisQuota:
             )
         except RedisError:
             return QuotaDecision(QuotaStatus.UNAVAILABLE, 5 + uniform(0, 0.5))
+        if not isinstance(status, (bytes, str)) or not isinstance(milliseconds, int):
+            raise ValueError("Invalid Redis quota response")
         if isinstance(status, bytes):
             status = status.decode()
         return QuotaDecision(QuotaStatus(status), milliseconds / 1000)
