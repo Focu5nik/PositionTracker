@@ -394,9 +394,7 @@ def test_v013_company_acceptance(owner_branch, tracker_over_http, settings):
     assert unchanged.json() == current
 
     history_url = f"{base}/tracking-runs"
-    missing = post_run(
-        browser, company, csrf, {"catalogs": ["fake_directory"]}, "missing"
-    )
+    missing = post_run(browser, company, csrf, {"catalogs": ["yandex_maps"]}, "missing")
     assert missing.status_code == 404
     assert missing.json() == {"detail": "A selected catalog has no Tracker project."}
     accepted = browser.post(
@@ -482,7 +480,7 @@ def test_v013_replays_committed_batch_after_lost_response(
     settings.TRACKER_BASE_URL = tracker_over_http
     owner, company, _ = owner_branch
     browser, csrf = signed_in(owner)
-    catalogs = ["fake_maps", "fake_directory"]
+    catalogs = ["fake_maps", "yandex_maps"]
     for catalog in catalogs:
         created = browser.post(
             reverse("company-tracking-projects", args=[company.pk]),

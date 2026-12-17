@@ -77,7 +77,7 @@ def test_real_redis_shares_quota_between_replicas_and_catalogs():
             waits = list(pool.map(take, range(20)))
         assert waits.count(0) == 5
         assert all(0 <= delay <= 1 for delay in waits)
-        assert first.wait_seconds(CatalogCode.FAKE_DIRECTORY, QueueClass.SMALL) == 0
+        assert first.wait_seconds(CatalogCode.YANDEX_MAPS, QueueClass.SMALL) == 0
         assert first.wait_seconds(CatalogCode.FAKE_MAPS, QueueClass.SMALL) > 0
 
         client.delete(bulk_starts)
@@ -93,3 +93,25 @@ def test_real_redis_shares_quota_between_replicas_and_catalogs():
 
         client.delete(bulk_starts, small_starts, small_demand)
         assert [take(1) for _ in range(6)].count(0) == 5
+
+
+@pytest.mark.delivery
+@pytest.mark.race
+@pytest.mark.skipif(
+    os.getenv("RUN_TRACKER_ASYNC_TESTS") != "1", reason="requires Redis"
+)
+def test_concurrent_pauses_keep_longest_delay_for_both_classes():
+    namespace = f"test:pause:{uuid4().hex}"
+    url = os.getenv("TRACKER_REDIS_URL", "redis://redis:6379/0")
+    catalog = CatalogCode.YANDEX_MAPS
+    with Redis.from_url(url) as client:
+        first, second = RedisQuota(client, namespace), RedisQuota(client, namespace)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            longer = pool.submit(first.pause, catalog, 60)
+            shorter = pool.submit(second.pause, catalog, 1)
+            longer.result()
+            shorter.result()
+        second.pause(catalog, 2)
+        assert 55 < first.wait_seconds(catalog, QueueClass.SMALL) <= 60
+        assert 55 < second.wait_seconds(catalog, QueueClass.BULK) <= 60
+        assert first.wait_seconds(CatalogCode.FAKE_MAPS, QueueClass.BULK) == 0

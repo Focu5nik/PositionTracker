@@ -17,6 +17,7 @@ from ..projects.runs.policy import CatalogCapacity, QueueClass, catalog_capaciti
 from .publisher import PublishUnconfirmed, connect_publisher
 
 log = logging.getLogger(__name__)
+
 BUFFER_BATCHES = 10
 IDLE_DELAY = 0.25
 RETRY_DELAY = 1

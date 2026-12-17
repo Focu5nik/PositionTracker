@@ -18,6 +18,7 @@ from apps.tracker.src.tracker.providers.contract import (
     SearchResult,
 )
 from apps.tracker.src.tracker.providers.fake import FakeProvider
+from apps.tracker.src.tracker.providers.router import ProviderRouter
 from apps.tracker_contract.auth import PROJECTS_READ_SCOPE, RUNS_WRITE_SCOPE
 
 from .helpers.observations import (
@@ -33,7 +34,7 @@ from .helpers.tracker_db import plan, query, run_async
 
 @pytest.fixture
 def planned_demo(database_client, project_headers, project_payload, private_key_pem):
-    catalogs = ["fake_maps", "fake_directory", "fake_catalog_3"]
+    catalogs = ["fake_maps", "yandex_maps", "2gis_maps"]
     projects = {
         catalog: post_project(
             database_client,
@@ -162,9 +163,10 @@ def test_execution_uses_supplied_search_window(schema, maps_check):
 
 
 @pytest.mark.integration(reuse_schema=True)
-def test_uses_pinned_inputs_and_fallback_for_other_catalogs(
-    database_client, project_headers, schema, planned_demo
+def test_router_uses_pinned_inputs_and_fails_stubs_without_retry(
+    database_client, project_headers, schema, planned_demo, monkeypatch
 ):
+    monkeypatch.delenv("TRACKER_YANDEX_MAPS_ENABLED", raising=False)
     projects, headers, payload, runs = planned_demo
     check_id = get_check(schema, runs["fake_maps"], FIXTURE["cases"][0]).id
     response = database_client.patch(
@@ -176,26 +178,84 @@ def test_uses_pinned_inputs_and_fallback_for_other_catalogs(
     payload["locations"][0]["listings"]["fake_maps"] = "replacement"
     assert submit(database_client, headers, payload, "replacement").status_code == 202
 
-    provider = RecordingProvider(FakeProvider())
+    provider = RecordingProvider(ProviderRouter())
     other_checks = [
         get_check(schema, runs[catalog], FIXTURE["cases"][0]).id
-        for catalog in ("fake_directory", "fake_catalog_3")
+        for catalog in ("yandex_maps", "2gis_maps")
     ]
     observations = execute(schema, check_id, *other_checks, provider=provider)
-    assert [row.rank for row in observations] == [2, 5, 5]
+    assert observations[0].rank == 2
+    assert observations[1:] == [None, None]
+    assert execute(schema, *other_checks, provider=provider) == [None, None]
+    for other_id in other_checks:
+        row = persisted_check(schema, other_id)
+        assert (row.status, row.check_id) == ("FAILED", None)
+        [failure] = query(
+            schema,
+            """SELECT job.failure_code, request.error_code, request.attempt_no
+            FROM check_jobs job JOIN requested_jobs request ON job.id = request.check_id
+            WHERE job.id = :id""",
+            {"id": other_id},
+        )
+        assert failure.failure_code == failure.error_code == "PROVIDER_NOT_IMPLEMENTED"
+        assert failure.attempt_no == 1
     assert [request.target_place_id for request in provider.requests] == [
         "fake_place_101",
-        "fake_directory_101",
-        "fake_catalog_3_101",
+        "yandex_maps_101",
+        "2gis_maps_101",
     ]
     assert [request.keyword for request in provider.requests] == [
         FIXTURE["cases"][0]["keyword"]
     ] * 3
     assert [request.catalog_code for request in provider.requests] == [
         "fake_maps",
-        "fake_directory",
-        "fake_catalog_3",
+        "yandex_maps",
+        "2gis_maps",
     ]
+
+
+@pytest.mark.migration
+def test_provider_codes_round_trip_with_running_checks(schema, planned_demo):
+    _, _, _, runs = planned_demo
+    config = schema[2]
+    codes = {
+        "fake_maps": "fake_maps",
+        "yandex_maps": "fake_directory",
+        "2gis_maps": "fake_catalog_3",
+    }
+
+    def check_routes(legacy, delivery):
+        rows = query(
+            schema,
+            """SELECT DISTINCT run.id, project.catalog_code, request.attempt_no,
+                      request.delivery_no, request.published_at IS NULL AS queued
+            FROM tracking_runs run JOIN tracking_projects project ON run.project_id = project.id
+            JOIN check_jobs job ON job.run_id = run.id
+            JOIN requested_jobs request ON request.check_id = job.id""",
+        )
+        assert {tuple(row.values()) for row in rows} == {
+            (
+                UUID(run_id),
+                codes[code] if legacy else code,
+                1,
+                1 if code == "fake_maps" else delivery,
+                code != "fake_maps",
+            )
+            for code, run_id in runs.items()
+        }
+
+    query(schema, "UPDATE requested_jobs SET published_at = now()")
+    migrations.downgrade(config, "0011")
+    check_routes(True, 2)
+    query(schema, "UPDATE requested_jobs SET published_at = now()")
+    migrations.upgrade(config, "head")
+    check_routes(False, 3)
+    migrations.downgrade(config, "0008")
+    migrations.upgrade(config, "head")
+    assert (
+        len(query(schema, "SELECT id FROM tracking_runs WHERE deadline_at IS NOT NULL"))
+        == 3
+    )
 
 
 @pytest.mark.integration(reuse_schema=True)
@@ -220,6 +280,30 @@ def test_temporary_failure_leaves_pending_then_retry_and_repeat_succeed(
     assert first.check_id == repeated.check_id == check_id
     assert first.rank == repeated.rank == 2
     assert first.observed_at == repeated.observed_at == OBSERVED_AT
+
+
+@pytest.mark.integration
+@pytest.mark.race
+def test_concurrent_stub_deliveries_fail_once(schema, planned_demo):
+    _, _, _, runs = planned_demo
+    check_id = get_check(schema, runs["2gis_maps"], FIXTURE["cases"][0]).id
+    ready = Barrier(2, timeout=8)
+
+    def deliver():
+        provider = RecordingProvider(ProviderRouter(), before_search=ready.wait)
+        return execute(schema, check_id, provider=provider)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(deliver) for _ in range(2)]
+        assert [future.result(timeout=15) for future in futures] == [[None], [None]]
+    row = persisted_check(schema, check_id)
+    assert (row.status, row.check_id) == ("FAILED", None)
+    [attempt] = query(
+        schema,
+        "SELECT attempt_no, error_code FROM requested_jobs WHERE check_id = :id",
+        {"id": check_id},
+    )
+    assert tuple(attempt.values()) == (1, "PROVIDER_NOT_IMPLEMENTED")
 
 
 @pytest.mark.integration

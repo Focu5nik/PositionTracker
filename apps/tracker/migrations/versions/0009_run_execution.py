@@ -27,19 +27,32 @@ def upgrade() -> None:
     op.add_column("check_jobs", sa.Column("failure_code", sa.String(64)))
     op.add_column("requested_jobs", sa.Column("error_code", sa.String(64)))
     op.add_column(
-        "requested_jobs", sa.Column("delivery_no", sa.Integer(), nullable=False, server_default="1")
+        "requested_jobs",
+        sa.Column("delivery_no", sa.Integer(), nullable=False, server_default="1"),
     )
-    op.create_check_constraint("ck_requested_job_delivery_no", "requested_jobs", "delivery_no > 0")
+    op.create_check_constraint(
+        "ck_requested_job_delivery_no", "requested_jobs", "delivery_no > 0"
+    )
     op.drop_constraint("ck_job_status", "check_jobs", type_="check")
-    op.create_check_constraint("ck_job_status", "check_jobs", "status IN ('PENDING', 'SUCCEEDED', 'FAILED')")
-    op.create_check_constraint("ck_job_failure", "check_jobs", "(status = 'FAILED') = (failure_code IS NOT NULL)")
+    op.create_check_constraint(
+        "ck_job_status", "check_jobs", "status IN ('PENDING', 'SUCCEEDED', 'FAILED')"
+    )
+    op.create_check_constraint(
+        "ck_job_failure",
+        "check_jobs",
+        "(status = 'FAILED') = (failure_code IS NOT NULL)",
+    )
     op.drop_constraint("ck_run_status", "tracking_runs", type_="check")
     op.create_check_constraint(
-        "ck_run_status", "tracking_runs", "status IN ('PENDING', 'RUNNING', 'COMPLETED', 'PARTIAL_FAILED', 'FAILED')"
+        "ck_run_status",
+        "tracking_runs",
+        "status IN ('PENDING', 'RUNNING', 'COMPLETED', 'PARTIAL_FAILED', 'FAILED')",
     )
 
+    legacy_codes = {"yandex_maps": "fake_directory", "2gis_maps": "fake_catalog_3"}
     for catalog, capacity in catalog_capacities().items():
-        op.execute(sa.text("""
+        op.execute(
+            sa.text("""
             WITH sizing AS (
                 SELECT run.id, count(job.id) AS total,
                     count(job.id) FILTER (WHERE job.status = 'PENDING') AS pending
@@ -54,18 +67,29 @@ def upgrade() -> None:
                 deadline_at = statement_timestamp() + make_interval(secs => greatest(600,
                     ceil(1.5 * sizing.pending / CASE WHEN sizing.total <= 1000 THEN :small ELSE :bulk END)))
             FROM sizing WHERE sizing.id = run.id
-        """).bindparams(catalog=catalog.value, small=capacity.small, bulk=capacity.bulk))
+        """).bindparams(
+                catalog=legacy_codes.get(catalog.value, catalog.value),
+                small=capacity.small,
+                bulk=capacity.bulk,
+            )
+        )
     op.create_check_constraint(
-        "ck_run_scheduling", "tracking_runs",
+        "ck_run_scheduling",
+        "tracking_runs",
         "queue_class IN ('small', 'bulk') AND "
         "(status <> 'RUNNING' OR (deadline_at IS NOT NULL AND queue_class IS NOT NULL))",
     )
     op.create_index(
-        "ix_run_running_deadline", "tracking_runs", ["deadline_at", "id"],
+        "ix_run_running_deadline",
+        "tracking_runs",
+        ["deadline_at", "id"],
         postgresql_where=sa.text("status = 'RUNNING'"),
     )
     op.create_index(
-        "ix_job_pending_run", "check_jobs", ["run_id"], postgresql_where=sa.text("status = 'PENDING'")
+        "ix_job_pending_run",
+        "check_jobs",
+        ["run_id"],
+        postgresql_where=sa.text("status = 'PENDING'"),
     )
     op.execute(REQUEUE)
 
@@ -85,11 +109,15 @@ def downgrade() -> None:
     op.drop_constraint("ck_run_scheduling", "tracking_runs", type_="check")
     op.drop_constraint("ck_run_status", "tracking_runs", type_="check")
     op.create_check_constraint(
-        "ck_run_status", "tracking_runs", "status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED')"
+        "ck_run_status",
+        "tracking_runs",
+        "status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED')",
     )
     op.drop_constraint("ck_job_failure", "check_jobs", type_="check")
     op.drop_constraint("ck_job_status", "check_jobs", type_="check")
-    op.create_check_constraint("ck_job_status", "check_jobs", "status IN ('PENDING', 'SUCCEEDED')")
+    op.create_check_constraint(
+        "ck_job_status", "check_jobs", "status IN ('PENDING', 'SUCCEEDED')"
+    )
     op.drop_constraint("ck_requested_job_delivery_no", "requested_jobs", type_="check")
     op.drop_column("requested_jobs", "delivery_no")
     op.drop_column("requested_jobs", "error_code")

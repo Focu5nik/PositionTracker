@@ -4,12 +4,14 @@ import pytest
 
 from apps.tracker.src.tracker.jobs.ranking import PositionOutcome, detect_position
 from apps.tracker.src.tracker.providers.contract import (
+    ProviderNotImplementedError,
     SearchItem,
     SearchRequest,
     SearchResult,
     TemporaryProviderError,
 )
 from apps.tracker.src.tracker.providers.fake import FakeProvider
+from apps.tracker.src.tracker.providers.router import PROVIDERS, ProviderRouter
 from apps.tracker_contract.catalog import CatalogCode
 
 from .helpers.observations import FIXTURE, OBSERVED_AT
@@ -77,9 +79,25 @@ def test_fake_provider_truncates_window_and_can_simulate_one_scenario():
     provider = FakeProvider(temporary_failure_case="found_rank_2")
     with pytest.raises(TemporaryProviderError):
         provider.search(request)
-    assert provider.search(
-        replace(request, catalog_code=CatalogCode.FAKE_DIRECTORY)
-    ).items[4] == (SearchItem(request.target_place_id, 5))
+    assert provider.search(replace(request, keyword="other")).items[4] == (
+        SearchItem(request.target_place_id, 5)
+    )
+
+
+def test_router_covers_all_catalogs_and_preserves_fake_results():
+    assert set(PROVIDERS) == set(CatalogCode)
+    request = request_for(FIXTURE["cases"][0])
+    result = ProviderRouter().search(request)
+    assert result.source_method == "fake_fixture"
+    assert result.items == FakeProvider().search(request).items
+
+
+@pytest.mark.parametrize("code", ["yandex_maps", "2gis_maps"])
+def test_unimplemented_catalog_never_falls_back_to_fixture(code, monkeypatch):
+    monkeypatch.delenv("TRACKER_YANDEX_MAPS_ENABLED", raising=False)
+    request = replace(request_for(FIXTURE["cases"][0]), catalog_code=CatalogCode(code))
+    with pytest.raises(ProviderNotImplementedError, match=f"^{code}$"):
+        ProviderRouter().search(request)
 
 
 def test_ranking_uses_supplied_position_and_ignores_matches_outside_window():

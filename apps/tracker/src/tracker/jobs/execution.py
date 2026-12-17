@@ -14,6 +14,8 @@ from ..projects.runs import read_run_check_inputs
 from ..projects.runs.policy import QueueClass
 from ..projects.runs.repository import has_execution_time
 from ..providers.contract import (
+    PermanentProviderError,
+    ProviderNotImplementedError,
     ProviderPort,
     SearchRequest,
     SearchResult,
@@ -38,6 +40,8 @@ class CheckExecution:
 class StartQuota(Protocol):
     def wait_seconds(self, catalog: CatalogCode, queue_class: QueueClass) -> float: ...
 
+    def pause(self, catalog: CatalogCode, seconds: int) -> None: ...
+
 
 def execute_check(
     session: Session,
@@ -57,7 +61,7 @@ def execute_check(
     if quota is not None:
         delay = quota.wait_seconds(prepared.request.catalog_code, prepared.queue_class)
         if delay:
-            reschedule(session, check_id, prepared, delay=delay)
+            handle_unsuccessful_check(session, check_id, prepared, delay=delay)
             return None
         with session.begin():
             # The quota check is outside PostgreSQL and the delivery can change while it runs.
@@ -69,8 +73,20 @@ def execute_check(
 
     try:
         result = provider.search(prepared.request)
-    except TemporaryProviderError:
-        reschedule(session, check_id, prepared)
+    except ProviderNotImplementedError:
+        handle_unsuccessful_check(
+            session, check_id, prepared, failure_code="PROVIDER_NOT_IMPLEMENTED"
+        )
+        return None
+    except PermanentProviderError as exc:
+        handle_unsuccessful_check(session, check_id, prepared, failure_code=exc.code)
+        return None
+    except TemporaryProviderError as exc:
+        if quota is not None and exc.retry_after:
+            quota.pause(prepared.request.catalog_code, exc.retry_after)
+        handle_unsuccessful_check(
+            session, check_id, prepared, retry_after=exc.retry_after
+        )
         return None
     return save_observation(session, check_id, prepared, result)
 
@@ -131,12 +147,14 @@ def current_delivery(
     ) and has_execution_time(session, job.run_id)
 
 
-def reschedule(
+def handle_unsuccessful_check(
     session: Session,
     check_id: UUID,
     execution: CheckExecution,
     *,
     delay: float | None = None,
+    failure_code: str | None = None,
+    retry_after: int = 0,
 ) -> None:
     with session.begin():
         job = session.get(
@@ -168,13 +186,13 @@ def reschedule(
             requested.published_at = None
             return
 
-        requested.error_code = "TEMPORARY_PROVIDER_ERROR"
-        if job.attempt_no >= 3:
+        requested.error_code = failure_code or "TEMPORARY_PROVIDER_ERROR"
+        if failure_code is not None or job.attempt_no >= 3:
             job.status = "FAILED"
             job.failure_code = requested.error_code
             return
 
-        delay = (5, 10)[job.attempt_no - 1] + uniform(0, 0.5)
+        delay = max(retry_after, (5, 10)[job.attempt_no - 1]) + uniform(0, 0.5)
         job.attempt_no += 1
         session.add(
             RequestedJob(

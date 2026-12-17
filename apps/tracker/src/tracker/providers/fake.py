@@ -34,12 +34,10 @@ class ProviderFixture(TypedDict):
 
 @cache
 def _fixture() -> ProviderFixture:
-    path = Path(__file__).resolve().parents[5] / "fixtures" / "fake_provider_results.json"
+    path = (
+        Path(__file__).resolve().parents[5] / "fixtures" / "fake_provider_results.json"
+    )
     return cast(ProviderFixture, json.loads(path.read_text(encoding="utf-8")))
-
-
-def fixture_top_n() -> int:
-    return _fixture()["top_n"]
 
 
 class FakeProvider:
@@ -51,7 +49,13 @@ class FakeProvider:
     ) -> None:
         fixture = _fixture()
         self._cases = {
-            (catalog, case["location_id"], case["keyword"], case["row"], case["col"]): case
+            (
+                catalog,
+                case["location_id"],
+                case["keyword"],
+                case["row"],
+                case["col"],
+            ): case
             for catalog in fixture["project"]["platforms"]
             for case in fixture["cases"]
         }
@@ -74,9 +78,12 @@ class FakeProvider:
         result: FixtureResult = self._default if case is None else case
         return SearchResult(
             items=tuple(
-                SearchItem(request.target_place_id if place_id == "$target" else place_id, position)
+                SearchItem(
+                    request.target_place_id if place_id == "$target" else place_id,
+                    position,
+                )
                 for position, place_id in enumerate(
-                    result["ordered_place_ids"][:request.top_n], start=1
+                    result["ordered_place_ids"][: request.top_n], start=1
                 )
             ),
             complete_to_rank=min(result["complete_to_rank"], request.top_n),

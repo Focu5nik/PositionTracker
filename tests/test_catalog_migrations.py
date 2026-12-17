@@ -7,6 +7,7 @@ pytestmark = pytest.mark.migration
 OLD = [("catalog", "0001_initial")]
 NEW = [("catalog", "0002_location_listings")]
 TRACKER_ENABLED = [("catalog", "0003_tenant_tracker_enabled")]
+PROVIDERS = [("catalog", "0004_map_provider_codes")]
 
 
 def migrate(target):
@@ -68,7 +69,7 @@ def test_card_migration_round_trip_and_guard():
             == "updated-card"
         )
     finally:
-        migrate(TRACKER_ENABLED)
+        migrate(PROVIDERS)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -105,4 +106,43 @@ def test_tracker_entitlement_migration_round_trip():
             == existing.pk
         )
     finally:
+        migrate(PROVIDERS)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_listing_provider_codes_round_trip():
+    try:
+        old = migrate(TRACKER_ENABLED)
+        tenant = old.get_model("catalog", "Tenant").objects.create(name="Tenant")
+        company = old.get_model("catalog", "Company").objects.create(
+            name="Company", tenant=tenant
+        )
+        branch = old.get_model("catalog", "Location").objects.create(
+            company=company, name="Branch", latitude=0, longitude=0
+        )
+        listings = old.get_model("catalog", "LocationListing").objects
+        codes = ("fake_maps", "fake_directory", "fake_catalog_3")
+        for code in codes:
+            listings.create(
+                location=branch, catalog_code=code, external_place_id=f"id-{code}"
+            )
+
+        def cards():
+            return list(
+                listings.order_by("pk").values_list(
+                    "pk", "external_place_id", "catalog_code"
+                )
+            )
+
+        original = cards()
+        migrate(PROVIDERS)
+        assert cards() == [
+            (pk, place_id, code)
+            for (pk, place_id, _), code in zip(
+                original, ("fake_maps", "yandex_maps", "2gis_maps"), strict=True
+            )
+        ]
         migrate(TRACKER_ENABLED)
+        assert cards() == original
+    finally:
+        migrate(PROVIDERS)

@@ -26,7 +26,7 @@ class TrackingProject(Base):
             "tenant_id > 0 AND company_id > 0", name="ck_project_catalog_ids"
         ),
         CheckConstraint(
-            "catalog_code IN ('fake_maps', 'fake_directory', 'fake_catalog_3')",
+            "catalog_code IN ('fake_maps', 'yandex_maps', '2gis_maps')",
             name="ck_project_catalog_code",
         ),
         ForeignKeyConstraint(

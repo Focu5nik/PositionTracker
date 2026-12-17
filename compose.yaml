@@ -167,18 +167,21 @@ services:
   worker-maps-bulk:
     extends: worker-maps-small
     command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.fake_maps.bulk"]
-  worker-directory-small:
+  worker-yandex-small:
     extends: worker-maps-small
-    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.fake_directory.small"]
-  worker-directory-bulk:
+    environment: &yandex-env
+      TRACKER_YANDEX_MAPS_ENABLED: ${TRACKER_YANDEX_MAPS_ENABLED:-0}
+    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.yandex_maps.small"]
+  worker-yandex-bulk:
     extends: worker-maps-small
-    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.fake_directory.bulk"]
-  worker-catalog3-small:
+    environment: *yandex-env
+    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.yandex_maps.bulk"]
+  worker-2gis-small:
     extends: worker-maps-small
-    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.fake_catalog_3.small"]
-  worker-catalog3-bulk:
+    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.2gis_maps.small"]
+  worker-2gis-bulk:
     extends: worker-maps-small
-    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.fake_catalog_3.bulk"]
+    command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.2gis_maps.bulk"]
 
 volumes:
   postgres_data:

@@ -117,7 +117,7 @@ def test_company_and_project_history_keyset_through_django(
     with httpx2.Client(base_url=tracker_over_http, trust_env=False) as tracker:
         projects = {}
         expected = {}
-        for catalog in ("fake_maps", "fake_directory"):
+        for catalog in ("fake_maps", "yandex_maps"):
             _, project = post_project(
                 tracker, headers, project_payload | {"catalog_code": catalog}
             )

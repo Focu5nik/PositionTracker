@@ -316,7 +316,7 @@ def test_fake_place_id_is_unique_within_a_company(locations):
         )
     LocationListing.objects.create(
         location=branch,
-        catalog_code="fake_directory",
+        catalog_code="yandex_maps",
         external_place_id="fake_place_101",
     )
 
@@ -326,7 +326,7 @@ def test_read_returns_null_without_legacy_catalog_listing(reader, locations):
     own, _ = locations
     own.listings.all().delete()
     LocationListing.objects.create(
-        location=own, catalog_code="fake_directory", external_place_id="other-card"
+        location=own, catalog_code="yandex_maps", external_place_id="other-card"
     )
     assert reader.get(location_url(own.pk)).json()["fake_external_place_id"] is None
 
@@ -349,7 +349,7 @@ def test_concurrent_listing_writes_share_the_company_lock(locations):
             barrier.wait()
             LocationListing.objects.create(
                 location_id=location_id,
-                catalog_code="fake_directory",
+                catalog_code="yandex_maps",
                 external_place_id="same-card",
             )
             return True
@@ -360,4 +360,4 @@ def test_concurrent_listing_writes_share_the_company_lock(locations):
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         assert sorted(executor.map(assign, (own.pk, other.pk))) == [False, True]
-    assert LocationListing.objects.filter(catalog_code="fake_directory").count() == 1
+    assert LocationListing.objects.filter(catalog_code="yandex_maps").count() == 1

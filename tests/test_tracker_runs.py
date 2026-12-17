@@ -141,20 +141,20 @@ def test_missing_cards_and_independent_reporting(
 ):
     data = command()
     for location in data["locations"]:
-        location["listings"].pop("fake_directory")
+        location["listings"].pop("yandex_maps")
     data["locations"][0]["listings"].pop("fake_maps")
     runs = {
         run["catalog_code"]: run
         for run in submit(database_client, headers, data).json()["runs"]
     }
-    directory = runs["fake_directory"]
+    yandex = runs["yandex_maps"]
     maps = runs["fake_maps"]
-    results = run_async(plan(directory["run_id"], maps["run_id"]))
+    results = run_async(plan(yandex["run_id"], maps["run_id"]))
     assert [(row.status, row.check_count) for row in results] == [
         ("COMPLETED", 0),
         ("RUNNING", 100),
     ]
-    result = get_run(database_client, headers, directory)
+    result = get_run(database_client, headers, yandex)
     assert (
         result["status"],
         result["check_count"],
@@ -180,7 +180,7 @@ def test_missing_cards_and_independent_reporting(
     query(
         schema,
         "UPDATE tracking_runs SET status='FAILED' WHERE id=:id",
-        {"id": runs["fake_catalog_3"]["run_id"]},
+        {"id": runs["2gis_maps"]["run_id"]},
     )
     assert get_run(database_client, headers, maps)["check_count"] == 100
 
@@ -314,8 +314,8 @@ def test_get_run_reads_one_snapshot_across_finalizer_commit(
     "left,right,same",
     [
         (["fake_maps"], ["fake_maps"], True),
-        (["fake_maps"], ["fake_directory"], False),
-        (["fake_maps"], ["fake_maps", "fake_directory"], False),
+        (["fake_maps"], ["yandex_maps"], False),
+        (["fake_maps"], ["fake_maps", "yandex_maps"], False),
     ],
 )
 def test_same_key_race(database_client, projects, headers, schema, left, right, same):
@@ -442,7 +442,7 @@ def test_abort_third_catalog_is_atomic_and_single_calls_are_independent(
         schema,
         """CREATE FUNCTION fail_maps() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
-            IF EXISTS (SELECT 1 FROM tracking_projects WHERE id=NEW.project_id AND catalog_code='fake_maps') THEN
+            IF EXISTS (SELECT 1 FROM tracking_projects WHERE id=NEW.project_id AND catalog_code='yandex_maps') THEN
                 RAISE EXCEPTION 'simulated catalog write failure';
             END IF;
             RETURN NEW;
@@ -455,7 +455,7 @@ def test_abort_third_catalog_is_atomic_and_single_calls_are_independent(
     with pytest.raises(DBAPIError, match="simulated catalog write failure"):
         submit(database_client, headers, command())
     assert counts(schema) == (0, 0, 0, 0)
-    for catalog in ("fake_catalog_3", "fake_directory"):
+    for catalog in ("2gis_maps", "fake_maps"):
         assert (
             submit(
                 database_client, headers, command([catalog]), key=catalog
@@ -463,7 +463,7 @@ def test_abort_third_catalog_is_atomic_and_single_calls_are_independent(
             == 202
         )
     with pytest.raises(DBAPIError, match="simulated catalog write failure"):
-        submit(database_client, headers, command(["fake_maps"]), key="fake_maps")
+        submit(database_client, headers, command(["yandex_maps"]), key="yandex_maps")
     assert counts(schema) == (2, 3, 75, 0)
     query(schema, "DROP TRIGGER fail_maps ON tracking_runs")
     assert submit(database_client, headers, command()).status_code == 202
@@ -476,6 +476,8 @@ def test_abort_third_catalog_is_atomic_and_single_calls_are_independent(
         {"catalogs": []},
         {"catalogs": ["fake_maps", "fake_maps"]},
         {"catalogs": ["unknown"]},
+        {"catalogs": ["fake_directory"]},
+        {"catalogs": ["fake_catalog_3"]},
         {"locations": []},
         {"scheduled_at": "2026-11-26T06:00:00"},
         {"scheduled_at": 100},
@@ -496,7 +498,7 @@ def test_invalid_run_command(validation_client, headers, change):
         {"latitude": "90.000001"},
         {"longitude": "-180.000001"},
         {"longitude": "1.0000001"},
-        {"listings": {"fake_directory": "wrong"}},
+        {"listings": {"yandex_maps": "wrong"}},
         {"listings": {"fake_maps": ""}},
         {"listings": {"fake_maps": "   "}},
         {"listings": {"fake_maps": "bad\x00id"}},

@@ -7,6 +7,9 @@ from tracker.check_delivery import worker as delivery_worker
 from tracker.check_delivery.celery_app import app as app
 from tracker.providers.contract import TemporaryProviderError
 from tracker.providers.fake import FakeProvider
+from tracker.providers.router import PROVIDERS
+
+from apps.tracker_contract.catalog import CatalogCode
 
 
 class FaultingProvider(FakeProvider):
@@ -33,7 +36,7 @@ class AvailableQuota:
         return 0.0
 
 
-delivery_worker.FakeProvider = FaultingProvider
+PROVIDERS[CatalogCode.FAKE_MAPS] = FaultingProvider
 if os.environ.get("POSITIONTRACKER_TEST_WORKER_FAULT") == "temporary":
     delivery_worker.worker_quota = AvailableQuota
 app.conf.worker_lost_wait = 0.5

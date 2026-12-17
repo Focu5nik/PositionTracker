@@ -181,7 +181,7 @@ def test_project_round_trip_and_scoped_uniqueness(
     assert other_project["company_id"] == other_company
     assert database_client.get(PROJECTS_PATH, headers=other).json() == [other_project]
     assert database_client.get(PROJECTS_PATH, headers=headers).json() == [project]
-    post_project(database_client, headers, payload | {"catalog_code": "fake_directory"})
+    post_project(database_client, headers, payload | {"catalog_code": "yandex_maps"})
 
 
 @pytest.mark.integration

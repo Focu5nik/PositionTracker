@@ -1,6 +1,18 @@
 # PositionTracker
 
-Трекер позиций филиалов в локальной поисковой выдаче. Демо Coffee Demo охватывает три филиала, два поисковых запроса и сетку 5×5 на филиал. В v0.7 один каталог даёт 150 проверок. Пакет из трёх fake-каталогов даёт три независимых запуска и 450 проверок на тех же 75 точках.
+Трекер позиций филиалов в локальной поисковой выдаче. Coffee Demo охватывает три филиала, два поисковых запроса и сетку 5×5 на филиал. Для демонстрации выдачи выбери `fake_maps` (150 проверок). По умолчанию внешние запросы выключены. Для `yandex_maps` доступен [экспериментальный HTTP-адаптер](#яндекс-карты). Выключенный адаптер и заглушка `2gis_maps` завершают проверку с `FAILED` и кодом `PROVIDER_NOT_IMPLEMENTED` без наблюдения и повторов.
+
+## Яндекс Карты
+
+При включении оба воркера `yandex_maps` отправляют фразу и координаты точки сетки на `https://yandex.by/maps/`. Настройка распространяется и на ожидающие проверки. До включения проверь условия использования источника и привяжи к филиалам числовые ID организаций из Карт. Старые тестовые ID вида `fake_directory_101` дают `PROVIDER_INVALID_PLACE_ID` до отправки запроса.
+
+На работающем стенде задай `TRACKER_YANDEX_MAPS_ENABLED=1` в `.env` и пересоздай два воркера. Для отключения верни `0` и повтори команду.
+
+```sh
+docker compose up -d --build --no-deps worker-yandex-small worker-yandex-bulk
+```
+
+Источник наблюдения — `yandex_maps_html`. Измерение относится к конкретному ответу по области `spn=0.045504,0.027442`. Размер области в километрах меняется с широтой. При смене структуры страницы, CAPTCHA или отказе в доступе проверь коды ошибок и отключи адаптер до диагностики. [ADR-0029](docs/adr/0029-yandex-maps-html.md)
 
 ## Локальный запуск
 
@@ -22,7 +34,7 @@ docker compose exec -T monolith python -m apps.monolith.manage migrate
 | RabbitMQ | `rabbitmq:5672` | `http://localhost:15672` для веб-интерфейса |
 | Redis | `redis:6379` | — |
 | Планирование и доставка | `planner`, `dispatcher`, `finalizer` | — |
-| Celery worker | `worker-{maps,directory,catalog3}-{small,bulk}` | — |
+| Celery worker | `worker-{maps,yandex,2gis}-{small,bulk}` | — |
 
 Для входа в RabbitMQ используй `RABBITMQ_USER` и `RABBITMQ_PASSWORD` из `.env`. Имя базы и роль Django задаются через `MONOLITH_DB_NAME` и `MONOLITH_DB_USER`, FastAPI — через `TRACKER_DB_NAME` и `TRACKER_DB_USER`. Compose передаёт эти параметры приложениям и SQL инициализации PostgreSQL. `migrate` применяет встроенные Django-миграции и создаёт пять таблиц каталога в базе монолита. Откат через `python -m apps.monolith.manage migrate catalog zero` удаляет таблицы каталога и их данные. Для проверки отката используй отдельную тестовую БД.
 
@@ -88,6 +100,17 @@ with urlopen(request, timeout=5) as response:
 ```
 
 Ответ содержит `service`, `tenant_id`, `scopes` и имя подключённой базы `database`.
+
+## Переход на новые коды каталогов
+
+В API, карточках Django, проектах Tracker, очередях и ключах `TRACKER_PROVIDER_RATES` замени `fake_directory` на `yandex_maps`, а `fake_catalog_3` на `2gis_maps`. Старые коды API больше не принимает. История сохраняет ID запусков и исходные тестовые результаты под новыми кодами. Прежние ID карточек остаются тестовыми.
+
+1. Останови старый стек командой `docker compose down` до смены Compose-файла. Обнови код, клиентов и ключи квот, если они заданы.
+2. Выполни `docker compose build monolith`, затем `docker compose up --wait postgres`.
+3. Примени обе миграции до запуска API и воркеров. Выполни `docker compose run --rm --no-deps monolith python -m apps.monolith.manage migrate` и `docker compose run --rm --no-deps tracker-migrate`.
+4. Запусти `docker compose up --wait`. Для незавершённых проверок переименованных каталогов Dispatcher повторно публикует текущие попытки в новые очереди. Номер доставки изменён, поэтому старые сообщения не выполнят проверку.
+
+Для отката останови стек, оставь запущенным только PostgreSQL и на новой сборке выполни `docker compose run --rm --no-deps tracker python -m alembic downgrade 0011` и `docker compose run --rm --no-deps monolith python -m apps.monolith.manage migrate catalog 0003`. Верни прежние коды в конфигурацию и клиенты, затем запусти предыдущую сборку. Завершённые проверки сохранят свои статусы. [ADR-0028](docs/adr/0028-provider-routing.md)
 
 ## Переход на v0.10
 
@@ -301,7 +324,7 @@ docker compose exec monolith python -m apps.monolith.manage seed_demo
 docker compose exec monolith python -m apps.monolith.manage createsuperuser
 ```
 
-`seed_demo` запросит пароли для `demo-owner` и `demo-viewer` и выведет ID компании. Команда создаёт один tenant, одну компанию и три филиала с карточками трёх fake-каталогов. Повторный запуск на готовом наборе сохраняет учётные записи и пароли. Для запуска без терминала передай в окружение контейнера `DEMO_OWNER_PASSWORD` и `DEMO_VIEWER_PASSWORD`.
+`seed_demo` запросит пароли для `demo-owner` и `demo-viewer` и выведет ID компании. Команда создаёт один tenant, одну компанию и три филиала с тестовыми карточками трёх каталогов. Повторный запуск на готовом наборе сохраняет учётные записи и пароли. Для запуска без терминала передай в окружение контейнера `DEMO_OWNER_PASSWORD` и `DEMO_VIEWER_PASSWORD`.
 
 Админка доступна на [localhost:8000/admin/](http://localhost:8000/admin/). Для входа используй администратора, созданного через `createsuperuser`. Демо-пользователи имеют доступ к каталогу через API. Админка использует права сотрудников Django на модели.
 

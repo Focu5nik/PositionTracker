@@ -827,7 +827,7 @@ def test_post_to_real_celery_worker_without_manual_planning(
         async with delivery_sessions() as sessions, sessions.begin() as session:
             batch = await next_commands(session, SMALL_ROUTE, limit=3)
         async with connect_publisher(SMALL_ROUTE.catalog) as publisher:
-            missing = DeliveryRoute(CatalogCode.FAKE_DIRECTORY, QueueClass.SMALL)
+            missing = DeliveryRoute(CatalogCode.YANDEX_MAPS, QueueClass.SMALL)
             with pytest.raises(PublishError):
                 await publisher.publish(replace(batch[0], route=missing))
             await asyncio.gather(*(publisher.publish(command) for command in batch))

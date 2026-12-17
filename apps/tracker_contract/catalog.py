@@ -10,5 +10,5 @@ CatalogId = Annotated[int, Field(strict=True, gt=0, le=MAX_TENANT_ID)]
 
 class CatalogCode(StrEnum):
     FAKE_MAPS = "fake_maps"
-    FAKE_DIRECTORY = "fake_directory"
-    FAKE_CATALOG_3 = "fake_catalog_3"
+    YANDEX_MAPS = "yandex_maps"
+    TWO_GIS_MAPS = "2gis_maps"

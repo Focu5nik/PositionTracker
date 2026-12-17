@@ -9,11 +9,13 @@ from sqlalchemy.orm import Session
 
 from ..core.db import database_url
 from ..jobs.execution import CheckNotFound, execute_check
-from ..providers.fake import FakeProvider, fixture_top_n
+from ..providers.router import ProviderRouter
 from .celery_app import TASK_NAME, app
 from .quota import worker_quota
 
 log = logging.getLogger(__name__)
+
+SEARCH_TOP_N = 12
 
 
 class CheckExecutionFailed(Exception):
@@ -35,8 +37,10 @@ def worker_engine() -> Engine:
 def check_position(check_id: str, attempt_no: int, delivery_no: int) -> None:
     if (
         not isinstance(check_id, str)
-        or type(attempt_no) is not int or attempt_no < 1
-        or type(delivery_no) is not int or delivery_no < 1
+        or type(attempt_no) is not int
+        or attempt_no < 1
+        or type(delivery_no) is not int
+        or delivery_no < 1
     ):
         log.warning("Ignoring invalid check command")
         return
@@ -50,8 +54,13 @@ def check_position(check_id: str, attempt_no: int, delivery_no: int) -> None:
     try:
         with Session(worker_engine()) as session:
             execute_check(
-                session, check_uuid, attempt_no, FakeProvider(), top_n=fixture_top_n(),
-                delivery_no=delivery_no, quota=worker_quota(),
+                session,
+                check_uuid,
+                attempt_no,
+                ProviderRouter(),
+                top_n=SEARCH_TOP_N,
+                delivery_no=delivery_no,
+                quota=worker_quota(),
             )
     except CheckNotFound:
         log.warning("Ignoring missing check check_id=%s", check_uuid)
@@ -59,8 +68,13 @@ def check_position(check_id: str, attempt_no: int, delivery_no: int) -> None:
         worker_engine().dispose()
         raise Reject("Check timed out", requeue=True) from None
     except DBAPIError as exc:
-        if isinstance(exc, (OperationalError, InterfaceError)) or exc.connection_invalidated:
-            raise Reject("Check database temporarily unavailable", requeue=True) from None
+        if (
+            isinstance(exc, (OperationalError, InterfaceError))
+            or exc.connection_invalidated
+        ):
+            raise Reject(
+                "Check database temporarily unavailable", requeue=True
+            ) from None
         log.error("Check failed check_id=%s error=%s", check_uuid, type(exc).__name__)
         raise CheckExecutionFailed(type(exc).__name__) from None
     except Exception as exc:

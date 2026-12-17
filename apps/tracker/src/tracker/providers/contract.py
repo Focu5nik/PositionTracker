@@ -37,4 +37,16 @@ class ProviderPort(Protocol):
 
 
 class TemporaryProviderError(Exception):
+    def __init__(self, message: str, *, retry_after: int = 0) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class PermanentProviderError(Exception):
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class ProviderNotImplementedError(NotImplementedError):
     pass

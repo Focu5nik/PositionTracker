@@ -1,3 +1,4 @@
+import logging
 import os
 from functools import lru_cache
 from random import uniform
@@ -12,7 +13,17 @@ from apps.tracker_contract.catalog import CatalogCode
 
 from ..projects.runs.policy import QueueClass, catalog_capacities
 
+log = logging.getLogger(__name__)
+
+PAUSE = """
+if redis.call('PTTL', KEYS[1]) < tonumber(ARGV[1]) then
+    redis.call('SET', KEYS[1], '1', 'PX', ARGV[1])
+end
+"""
+
 ACQUIRE = """
+local pause = redis.call('PTTL', KEYS[5])
+if pause > 0 then return pause end
 local window = 1000000
 local time = redis.call('TIME')
 local now = tonumber(time[1]) * window + tonumber(time[2])
@@ -51,7 +62,16 @@ return 0
 class RedisQuota:
     def __init__(self, client: Redis, namespace: str = "tracker:v0.10:quota") -> None:
         self.script = client.register_script(ACQUIRE)
+        self.pause_script = client.register_script(PAUSE)
         self.namespace = namespace
+
+    def pause(self, catalog: CatalogCode, seconds: int) -> None:
+        try:
+            self.pause_script(
+                keys=[f"{self.namespace}:{{{catalog}}}:pause"], args=[seconds * 1000]
+            )
+        except RedisError:
+            log.warning("Could not pause quota for catalog=%s", catalog)
 
     def wait_seconds(self, catalog: CatalogCode, queue_class: QueueClass) -> float:
         capacity = catalog_capacities()[catalog]
@@ -66,6 +86,7 @@ class RedisQuota:
                         f"{prefix}:{other}:starts",
                         f"{prefix}:{queue_class}:demand",
                         f"{prefix}:{other}:demand",
+                        f"{prefix}:pause",
                     ],
                     args=[capacity.total, capacity.rate(queue_class), uuid4().hex],
                 ),
