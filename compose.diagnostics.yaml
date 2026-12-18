@@ -1,4 +1,8 @@
 services:
+  rabbitmq:
+    ports:
+      - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+
   tracker:
     ports:
       - "127.0.0.1:${TRACKER_PORT:-8001}:8000"

@@ -6,12 +6,15 @@ report = $(if $(REPORTS),--junitxml=/reports/$(1).xml)
 smoke_report = $(if $(REPORTS),--junitxml=/tmp/$(1).xml)
 select = -m "$(1)$(if $(FILTER), and ($(FILTER)))"
 
-.PHONY: up down logs lint migrate build test-up test-postgres test test-integration \
+.PHONY: up up-diagnostics down logs lint migrate build test-up test-postgres test test-integration \
 	test-django-db test-migrations test-delivery smoke test-all test-profile \
 	test-e2e test-race test-chaos
 
 up:
 	$(COMPOSE) up --build --wait
+
+up-diagnostics:
+	$(COMPOSE) -f compose.yaml -f compose.diagnostics.yaml up --build --wait
 
 down:
 	$(COMPOSE) --profile tests down

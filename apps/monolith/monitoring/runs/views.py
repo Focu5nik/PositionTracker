@@ -9,6 +9,7 @@ from apps.tracker_contract.runs import (
     IDEMPOTENCY_HEADER,
     IDEMPOTENCY_PATTERN,
     MAX_IDEMPOTENCY_LENGTH,
+    CompanyHistoryQuery,
 )
 
 from ..access import get_tracking_company
@@ -17,10 +18,11 @@ from .schemas import ManualRunRequest
 from .service import submit_runs
 
 
-def history_query(request: Request) -> dict[str, str]:
+def history_query(request: Request, *, company: bool = False) -> dict[str, str]:
+    names = CompanyHistoryQuery.model_fields if company else ("limit", "cursor")
     return {
         name: request.query_params[name]
-        for name in ("limit", "cursor")
+        for name in names
         if name in request.query_params
     }
 
@@ -30,7 +32,7 @@ class RunCollectionView(MonitoringAPIView):
 
     def get(self, request: Request, company_id: int) -> Response:
         tracker = get_company_tracker(request, company_id)
-        page = tracker.list_company_runs(history_query(request))
+        page = tracker.list_company_runs(history_query(request, company=True))
         return Response(page.model_dump(mode="json"))
 
     def post(self, request: Request, company_id: int) -> Response:

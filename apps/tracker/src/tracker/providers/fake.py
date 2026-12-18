@@ -51,7 +51,7 @@ class FakeProvider:
         self._cases = {
             (
                 catalog,
-                case["location_id"],
+                f"fake_place_{case['location_id']}",
                 case["keyword"],
                 case["row"],
                 case["col"],
@@ -67,7 +67,7 @@ class FakeProvider:
         case = self._cases.get(
             (
                 request.catalog_code,
-                request.location_id,
+                request.target_place_id,
                 request.keyword,
                 request.row_no,
                 request.col_no,

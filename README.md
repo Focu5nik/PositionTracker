@@ -26,6 +26,24 @@ docker compose exec -T monolith python -m apps.monolith.manage migrate
 
 Копируй `.env.example` только при первом запуске. Значения в нём предназначены для локальной разработки. Базы и учётные данные RabbitMQ инициализируются при первом запуске с пустыми томами. Имеющиеся данные сохраняются при `docker compose down`.
 
+### Сборка и маршрутизация
+
+[compose.yaml](compose.yaml) публикует HTTP-порт шлюза на `127.0.0.1`. По умолчанию это порт `8000`. В существующем `.env` можно переименовать `MONOLITH_PORT` в `GATEWAY_PORT`, сохранив значение. Если заданы оба параметра, приоритет у непустого `GATEWAY_PORT`.
+
+```text
+Браузер → gateway:80
+            ├── /monitoring/, /assets/                   → frontend:80
+            └── /api/, /api-auth/, /admin/, /static/,
+                /health/live, /health/ready               → monolith:8000 → tracker:8000 (мониторинг)
+```
+
+| Назначение | Файлы |
+|---|---|
+| Маршруты шлюза | [infra/gateway/nginx.conf](infra/gateway/nginx.conf) |
+| Сборка React и раздача файлов | [apps/frontend/Dockerfile](apps/frontend/Dockerfile), [nginx.conf](apps/frontend/nginx.conf) и [.dockerignore](apps/frontend/.dockerignore) в контексте `apps/frontend/` |
+| Общий Python-образ Django, Tracker и фоновых процессов | [infra/backend/Dockerfile](infra/backend/Dockerfile) и [.dockerignore](.dockerignore) в корневом контексте сборки |
+| Инициализация PostgreSQL | [infra/postgres/init.sql](infra/postgres/init.sql) для основного сервера и [test-django.sql](infra/postgres/test-django.sql) для `django-test-db` |
+
 | Сервис | Имя в сети Compose | Адрес с хоста |
 |---|---|---|
 | Шлюз | `gateway:80` | `http://localhost:8000` |
@@ -33,7 +51,8 @@ docker compose exec -T monolith python -m apps.monolith.manage migrate
 | Django | `monolith:8000` | через шлюз, включая `/api/` и `/admin/` |
 | FastAPI | `tracker:8000` | только с `compose.diagnostics.yaml` |
 | PostgreSQL | `postgres:5432` | — |
-| RabbitMQ | `rabbitmq:5672` | `http://localhost:15672` для веб-интерфейса |
+| RabbitMQ (AMQP) | `rabbitmq:5672` | — |
+| RabbitMQ Management | `rabbitmq:15672` | `http://localhost:15672` только с `compose.diagnostics.yaml` |
 | Redis | `redis:6379` | — |
 | Планирование и доставка | `planner`, `dispatcher`, `finalizer` | — |
 | Celery worker | `worker-{maps,yandex,2gis}-{small,bulk}` | — |
@@ -50,7 +69,18 @@ curl.exe --fail --silent --show-error http://localhost:8000/health/ready
 docker compose exec -T tracker python -c "from urllib.request import urlopen; print(urlopen('http://127.0.0.1:8000/health/ready').status)"
 ```
 
-Для временного доступа к Tracker с хоста подключи файл диагностики. Последняя команда снова закрывает порт.
+### Локальная диагностика
+
+Запусти весь проект командой `make up-diagnostics`, чтобы открыть с компьютера Tracker и RabbitMQ Management. По умолчанию они доступны на `127.0.0.1:8001` и `127.0.0.1:15672` соответственно. Для возврата к обычному режиму выполни `make up`.
+
+Чтобы открыть [RabbitMQ Management](http://localhost:15672/) без запуска Tracker, выполни первую команду. Вторая убирает публикацию порта. При смене режима Compose пересоздаёт контейнер брокера, поэтому соединения ненадолго прерываются. Том `rabbitmq_data` сохраняется.
+
+```powershell
+docker compose -f compose.yaml -f compose.diagnostics.yaml up -d --wait rabbitmq
+docker compose up -d --wait rabbitmq
+```
+
+Для временного доступа к Tracker с хоста подключи тот же файл диагностики. Последняя команда снова закрывает порт Tracker.
 
 ```powershell
 docker compose -f compose.yaml -f compose.diagnostics.yaml up -d --wait tracker
@@ -61,17 +91,37 @@ docker compose up -d --force-recreate --no-deps --wait tracker
 
 ## Кабинет владельца
 
-Для запуска только кабинета и Django выполни `docker compose up --build --wait gateway`, затем `docker compose exec -T monolith python -m apps.monolith.manage migrate`. При переходе со старого Compose пересоздай также запущенный Tracker командой `docker compose up -d --wait tracker`, чтобы убрать прежнюю публикацию порта. Параметр `MONOLITH_PORT` теперь задаёт порт шлюза. [ADR-0031](docs/adr/0031-owner-gateway.md)
+Для запуска только кабинета и Django выполни `docker compose up --build --wait gateway`, затем `docker compose exec -T monolith python -m apps.monolith.manage migrate`. При переходе со старого Compose пересоздай также запущенный Tracker командой `docker compose up -d --wait tracker`, чтобы убрать прежнюю публикацию порта. [ADR-0031](docs/adr/0031-owner-gateway.md)
 
-После [создания демо-данных](#демо-данные-и-админка) открой [кабинет](http://localhost:8000/monitoring/) и войди как `demo-owner`. Единственная компания откроется автоматически. При нескольких компаниях выбери одну из списка. Формат прямой ссылки — `/monitoring/?company_id=<id>`. Пользователь без компаний в роли владельца видит сообщение о правах и кнопку выхода. Доступны вход, выбор компании, восстановление сессии и выход.
+После [создания демо-данных](#демо-данные-и-админка) открой [кабинет](http://localhost:8000/monitoring/) и войди как `demo-owner`. Единственная компания откроется автоматически. При нескольких компаниях выбери одну из списка. Формат прямой ссылки — `/monitoring/?company_id=<id>`. Пользователь без компаний в роли владельца видит сообщение о правах и кнопку выхода.
 
-Для браузерных тестов нужны Node.js 24, Chrome и запущенный шлюз с демо-данными. В текущей оболочке задай `DEMO_OWNER_PASSWORD` и `DEMO_VIEWER_PASSWORD` со значениями, использованными в `seed_demo`. При нестандартном порте задай также `MONOLITH_PORT`. Из корня проекта выполни
+Для проектов и истории настрой [ключи Tracker](#ключи-сервисных-токенов-tracker) и запусти сервисы из корня проекта.
+
+```powershell
+docker compose up -d --build --wait gateway tracker planner dispatcher finalizer redis worker-maps-small worker-maps-bulk
+```
+
+1. Нажми **Создать проект** или **Настройки проекта**. Для Coffee Demo укажи «кофейня рядом» и «кофе с собой» на отдельных строках, сетку 5 × 5 и радиус 2000 м. Сохрани изменения.
+2. Открой **Новый запуск**. В кабинете доступен только Fake Maps. У трёх филиалов Coffee Demo с карточками получится 150 проверок. Можно снять отметки с части филиалов.
+3. Нажми **Запустить замер**. После приёма появится ID запуска и обновится история компании. Для проверки статуса нажми **Обновить**. Если подтверждение не пришло, используй **Повторить отправку** в том же окне. После закрытия окна проверь историю перед новым запуском.
+4. В **Истории запусков** выбери каталог, статус или период приёма. Обе даты включены в период по местному времени браузера. **Ещё** добавляет следующую страницу, **Обновить** возвращает к первой с текущими фильтрами. Если новый замер скрыт, нажми **Сбросить фильтры**.
+5. Для завершённого запуска нажми **Открыть**. В сводке видны пригодные измерения, покрытие, средняя позиция, топ-3, топ-10, ошибки и пропущенные филиалы. При полном сбое видны только счётчики и пропуски. Прямая ссылка на активный замер возвращает к истории. Автообновления нет.
+
+6. Выбери **Coffee Demo 101** и «кофейня рядом». Открой C3 мышью, касанием или клавишей Enter. В карточке видны позиции 2 и 11. Нажми строку «кофе с собой» под картой. На маркере C3 появится 11, итоги всего запуска сохранятся. **Вся сетка** возвращает исходный масштаб. На телефоне прокручивай таблицу по горизонтали внутри блока.
+
+Формат ссылки на отчёт — `/monitoring/?company_id=<id>&run_id=<uuid>`. Параметры `catalog_code`, `status`, `from` и `to` сохраняют выбранные фильтры. Даты в адресе кабинета записаны в формате `YYYY-MM-DD`. При смене компании фильтры сбрасываются.
+
+Для непустой карты браузер загружает тайлы [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Поставщик видит район, масштаб и origin приложения. Если тайлы недоступны, точки, их карточки и таблица остаются доступны. Измерения Fake Maps берутся из сохранённого запуска. [ADR-0033](docs/adr/0033-run-grid-map.md)
+
+Для браузерных тестов нужны Node.js 24, Chrome и запущенный шлюз с демо-данными. В текущей оболочке задай `DEMO_OWNER_PASSWORD` и `DEMO_VIEWER_PASSWORD` со значениями, использованными в `seed_demo`. При нестандартном порте задай в оболочке также `GATEWAY_PORT`. Из корня проекта выполни
 
 ```powershell
 npm ci --prefix apps/frontend
 npm --prefix apps/frontend run build
 npm --prefix apps/frontend test
 ```
+
+Для сквозного теста записи используй отдельный стенд с новой Coffee Demo без проектов и запусков и запущенными обработчиками Fake Maps. Перед `npm --prefix apps/frontend test` задай `$env:TEST_FRESH_TRACKER='1'`. Тест создаёт и меняет проект из двух вкладок, повторяет принятый запуск после потери ответа, сверяет сводку и C3, затем меняет проект на сетку 3 × 3 и повторно открывает старый отчёт. Эталонные сценарии Fake Maps определяются карточками `fake_place_101`–`fake_place_103` независимо от локальных ID филиалов. Для проверки после обновления воркеров создай новый запуск. В обычном прогоне запись проверяется на подменённых ответах API. В обоих режимах тесты используют локальную подмену тайлов.
 
 ## Ключи сервисных токенов Tracker
 
@@ -314,6 +364,17 @@ docker compose exec -T -e RUN_TRACKER_DB_TESTS=1 -e RUN_TRACKER_ASYNC_TESTS=1 -e
 
 После входа открой историю выбранной компании. `GET /api/v1/companies/{company_id}/tracking-runs` возвращает замеры по всем её проектам от новых к старым. Для истории одного проекта используй `GET /api/v1/companies/{company_id}/tracking-projects/{project_id}/runs`. В обоих случаях `limit` по умолчанию равен 20, максимум 100. Для следующей страницы передай `next_cursor` из ответа как `cursor`.
 
+История компании дополнительно принимает необязательные параметры. Они применяются совместно до разбивки на страницы. Для следующей страницы повтори те же фильтры. При изменении фильтров начни без `cursor`.
+
+| Параметр | Допустимые значения |
+|---|---|
+| `catalog_code` | `fake_maps`, `yandex_maps`, `2gis_maps` |
+| `status` | `PENDING`, `RUNNING`, `COMPLETED`, `PARTIAL_FAILED`, `FAILED` |
+| `accepted_from` | Время приёма от указанного момента включительно, ISO 8601 с часовым поясом |
+| `accepted_before` | Время приёма до указанного момента исключительно, ISO 8601 с часовым поясом |
+
+Для 17 декабря в UTC+3 передай `accepted_from=2026-12-17T00:00:00%2B03:00&accepted_before=2026-12-18T00:00:00%2B03:00`. Неверные значения или начало периода не раньше конца возвращают 422. Старые запросы без фильтров сохраняют формат ответа и порядок. [ADR-0032](docs/adr/0032-company-history-filters.md)
+
 Открой замер через `GET /api/v1/companies/{company_id}/tracking-runs/{run_id}`. Добавь `/summary` для сводки или `/grid` для карты. Каждый GET показывает данные на момент своей выборки. Во время `RUNNING` доступны накопленные результаты, после `PARTIAL_FAILED` — итоговые. Отчёт использует конфигурацию из момента приёма Run. [ADR-0022](docs/adr/0022-company-run-history.md)
 
 Следующий пример открывает последний замер выбранной компании. Выполни его после входа и запуска замера.
@@ -417,6 +478,7 @@ git config --local core.hooksPath .githooks
 | Make | Эквивалент для PowerShell |
 |---|---|
 | `make up` | `docker compose up --build --wait` |
+| `make up-diagnostics` | `docker compose -f compose.yaml -f compose.diagnostics.yaml up --build --wait` |
 | `make down` | `docker compose --profile tests down` |
 | `make logs` | `docker compose logs --tail=100` |
 | `make migrate` | `docker compose exec -T monolith python -m apps.monolith.manage migrate` и `docker compose exec -T tracker python -m alembic upgrade head` |

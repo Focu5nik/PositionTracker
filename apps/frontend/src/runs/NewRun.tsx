@@ -1,0 +1,98 @@
+import { useState, type FormEvent } from "react";
+import { ApiError, errorText, readBranches, submitRun, type Attempt, type Project } from "../api";
+import { Dialog } from "../Dialog";
+import { useCompanyRead, type CompanyCache } from "../useCompanyRead";
+
+type Props = {
+  companyId: number;
+  project: Project;
+  checkingProject: boolean;
+  cache: CompanyCache;
+  token?: string;
+  close: () => void;
+  accepted: (id: string) => void;
+};
+
+export function NewRun({ companyId, project, token, close, accepted, checkingProject, cache }: Props) {
+  const { data: branches, error, refresh, loading } =
+    useCompanyRead(companyId, readBranches, "Не удалось загрузить филиалы.", cache.branches);
+  const checking = checkingProject || loading;
+  const [selected, setSelected] = useState<number[]>();
+  const [retry, setRetry] = useState<Attempt>();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  const ids = selected ?? branches?.map(branch => branch.id) ?? [];
+  const all = ids.length === branches?.length;
+  const skipped = branches?.filter(branch => ids.includes(branch.id) && !branch.fake_external_place_id).length ?? 0;
+  const { grid, keywords } = project;
+  const estimate = (ids.length - skipped) * grid.size ** 2 * keywords.length;
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!ids.length || busy || checking) return;
+    const attempt: Attempt = retry ?? {
+      key: crypto.randomUUID(),
+      body: { catalogs: ["fake_maps"], ...(!all && { location_ids: ids }) },
+    };
+    setBusy(true);
+    setFailure("");
+    try {
+      accepted(await submitRun(companyId, attempt, AbortSignal.timeout(20000), token));
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status < 500) {
+        setFailure(errorText(reason, reason.status === 422
+          ? "Проверьте данные филиалов. Закройте окно и откройте его снова, чтобы обновить список."
+          : "Запрос отклонён. Проверьте историю запусков."));
+      } else {
+        setRetry(attempt);
+        setFailure("Подтверждение не получено. Повторите отправку в этом окне с тем же ключом или проверьте историю перед новым запуском.");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog title="Новый запуск" busy={busy} close={close}>
+      <p>Fake Maps · Версия {project.config_version}</p>
+      <div className="settings">
+        <strong>Сетка {grid.size} × {grid.size} · Радиус {grid.radius_m} м</strong>
+        <p>{keywords.map(text => `«${text}»`).join(", ")}</p>
+      </div>
+      {error ? <>
+        <p role="alert">{error}</p>
+        <button onClick={refresh}>Повторить</button>
+      </> : !branches || (loading && !branches.length) ? <p role="status">Загружаем филиалы…</p>
+        : !branches.length ? <p>Нет активных филиалов.</p> : (
+          <form onSubmit={submit}>
+            <fieldset disabled={busy || loading || !!retry}>
+              <legend>Филиалы</legend>
+              <label>
+                <input type="checkbox" checked={all} onChange={() => setSelected(all ? [] : undefined)} />
+                Все активные филиалы
+              </label>
+              {branches.map(branch => (
+                <label key={branch.id}>
+                  <input type="checkbox" checked={ids.includes(branch.id)}
+                    onChange={event => setSelected(event.target.checked
+                      ? [...ids, branch.id] : ids.filter(id => id !== branch.id))} />
+                  {branch.name || `Филиал №${branch.id}`}{!branch.fake_external_place_id && " · Нет карточки"}
+                </label>
+              ))}
+            </fieldset>
+            <p className="estimate">Ожидается проверок <strong>{estimate}</strong></p>
+            {skipped > 0 && <p>Будут пропущены филиалы без карточки Fake Maps ({skipped}).</p>}
+            {failure && <p role="alert">{failure}</p>}
+            <div className="actions">
+              <button type="button" className="secondary" disabled={busy} onClick={close}>
+                {retry ? "К истории" : "Отмена"}
+              </button>
+              <button disabled={busy || checking || !ids.length}>
+                {checking ? "Проверяем данные…" : busy ? "Отправляем…" : retry ? "Повторить отправку" : "Запустить замер"}
+              </button>
+            </div>
+          </form>
+        )}
+    </Dialog>
+  );
+}

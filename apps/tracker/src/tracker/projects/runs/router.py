@@ -14,6 +14,7 @@ from apps.tracker_contract.runs import (
     IDEMPOTENCY_PATTERN,
     INTERNAL_RUNS_PATH,
     MAX_IDEMPOTENCY_LENGTH,
+    CompanyHistoryQuery,
     CompanyRunHistoryPage,
     RunBatchReceipt,
     RunCommand,
@@ -96,11 +97,14 @@ async def accept_runs(
 async def list_company_runs(
     principal: ReadPrincipal,
     session: Session,
-    before: HistoryBefore,
-    limit: HistoryLimit = 20,
+    query: Annotated[CompanyHistoryQuery, Query()],
 ) -> CompanyRunHistoryPage:
     return await history.list_company_runs(
-        session, principal.tenant_id, principal.company_id, limit, before
+        session,
+        principal.tenant_id,
+        principal.company_id,
+        query,
+        decode_history_position(query.cursor),
     )
 
 

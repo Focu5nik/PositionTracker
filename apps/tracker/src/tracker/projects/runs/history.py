@@ -6,6 +6,7 @@ from sqlalchemy import Select, select, true, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.tracker_contract.runs import (
+    CompanyHistoryQuery,
     CompanyRunHistoryItem,
     CompanyRunHistoryPage,
     RunHistoryItem,
@@ -96,10 +97,23 @@ async def list_company_runs(
     session: AsyncSession,
     tenant_id: int,
     company_id: int,
-    limit: int,
+    query: CompanyHistoryQuery,
     before: HistoryPosition | None,
 ) -> CompanyRunHistoryPage:
-    runs = project_run_page(limit, before).lateral("run_history")
+    limit = query.limit
+    page = project_run_page(limit, before)
+    if query.status is not None:
+        page = page.where(TrackingRun.status == query.status)
+    if query.accepted_from is not None:
+        page = page.where(TrackingRun.accepted_at >= query.accepted_from)
+    if query.accepted_before is not None:
+        page = page.where(TrackingRun.accepted_at < query.accepted_before)
+    runs = page.lateral("run_history")
+    catalogs = (
+        TrackingProject.catalog_code == query.catalog_code
+        if query.catalog_code is not None
+        else true()
+    )
     result = await session.execute(
         select(
             TrackingProject.id.label("project_id"),
@@ -111,6 +125,7 @@ async def list_company_runs(
         .select_from(TrackingProject)
         .join(runs, true())
         .where(
+            catalogs,
             TrackingProject.tenant_id == tenant_id,
             TrackingProject.company_id == company_id,
         )

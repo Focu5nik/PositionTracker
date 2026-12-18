@@ -1,17 +1,24 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { ownedCompanies, signIn, signOut, type Company } from "./api";
+import { Dashboard } from "./Dashboard";
 import "./style.css";
+
+function Brand() {
+  return (
+    <div className="brand">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+        <path d="M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3z M9 2v17 M15 5v17" />
+      </svg>
+      PositionTracker
+    </div>
+  );
+}
 
 function Introduction() {
   return (
     <aside>
-      <div className="brand">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-          <path d="M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3z M9 2v17 M15 5v17" />
-        </svg>
-        PositionTracker
-      </div>
+      <Brand />
       <h2>Где вас находят<br />на карте?</h2>
       <p>Проверяйте позиции филиалов в разных точках города по каждому поисковому запросу.</p>
       <svg className="map" viewBox="0 0 470 200" aria-hidden="true">
@@ -71,24 +78,12 @@ function Login({ onLogin }: { onLogin: (token: string) => void }) {
 }
 
 function Companies({ companies }: { companies: Company[] }) {
-  const requested = new URLSearchParams(location.search).get("company_id");
-  const selected = requested === null
-    ? companies.length === 1 ? companies[0] : undefined
-    : companies.find(company => String(company.id) === requested);
-
   if (!companies.length) return <h1>Для мониторинга нужны права владельца</h1>;
-  if (requested !== null && !selected) {
+  if (new URLSearchParams(location.search).has("company_id")) {
     return <>
       <h1>Компания недоступна</h1>
       <p>Проверьте ссылку или выберите доступную компанию.</p>
       <a href="/monitoring/">К моим компаниям</a>
-    </>;
-  }
-  if (selected) {
-    return <>
-      <h1>{selected.name}</h1>
-      <p>Вы вошли как владелец компании.</p>
-      {companies.length > 1 && <a href="/monitoring/">Сменить компанию</a>}
     </>;
   }
   return <>
@@ -123,8 +118,15 @@ function App() {
     function onReturn(event: PageTransitionEvent) {
       if (event.persisted) void restore();
     }
+    function onLeave() {
+      setCompanies(undefined);
+    }
+    window.addEventListener("pagehide", onLeave);
     window.addEventListener("pageshow", onReturn);
-    return () => window.removeEventListener("pageshow", onReturn);
+    return () => {
+      window.removeEventListener("pagehide", onLeave);
+      window.removeEventListener("pageshow", onReturn);
+    };
   }, []);
 
   async function logout() {
@@ -140,6 +142,27 @@ function App() {
     }
   }
 
+  const requested = new URLSearchParams(location.search).get("company_id");
+  const selected = requested === null
+    ? companies?.length === 1 ? companies[0] : undefined
+    : companies?.find(company => String(company.id) === requested);
+  const exit = <button onClick={logout} disabled={leaving}>{leaving ? "Выходим…" : "Выйти"}</button>;
+  if (selected) {
+    return (
+      <main className="dashboard">
+        <header>
+          <div className="bar">
+            <Brand />
+            {companies && companies.length > 1 && <a href="/monitoring/">Сменить компанию</a>}
+            {exit}
+          </div>
+        </header>
+        {error && <p role="alert">{error}</p>}
+        {!leaving && <Dashboard key={selected.id} company={selected} token={token} />}
+      </main>
+    );
+  }
+
   return (
     <main>
       <Introduction />
@@ -148,7 +171,7 @@ function App() {
         {companies === null ? <Login onLogin={restore} /> : companies ? <>
           <Companies companies={companies} />
           {error && <p role="alert">{error}</p>}
-          <button onClick={logout} disabled={leaving}>{leaving ? "Выходим…" : "Выйти"}</button>
+          {exit}
         </> : error ? <>
           <p role="alert">{error}</p>
           <button onClick={() => restore()}>Повторить</button>

@@ -68,12 +68,15 @@ class RunLocationInput(BaseModel):
 def validate_timestamp(value: object) -> object:
     if isinstance(value, datetime) or (isinstance(value, str) and "T" in value):
         return value
-    raise ValueError("scheduled_at must be an ISO 8601 datetime with timezone")
+    raise ValueError("Expected an ISO 8601 datetime with timezone")
+
+
+Timestamp = Annotated[AwareDatetime, BeforeValidator(validate_timestamp)]
 
 
 class RunCommand(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    scheduled_at: Annotated[AwareDatetime, BeforeValidator(validate_timestamp)]
+    scheduled_at: Timestamp
     catalogs: Catalogs
     locations: Annotated[list[RunLocationInput], Field(min_length=1)]
 
@@ -154,6 +157,27 @@ class RunHistoryPage(BaseModel):
     company_id: int
     items: list[RunHistoryItem]
     next_cursor: str | None
+
+
+class CompanyHistoryQuery(BaseModel):
+    limit: int = Field(default=20, ge=1, le=100)
+    cursor: str | None = Field(
+        default=None, min_length=1, max_length=256, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    catalog_code: CatalogCode | None = None
+    status: RunStatus | None = None
+    accepted_from: Timestamp | None = None
+    accepted_before: Timestamp | None = None
+
+    @model_validator(mode="after")
+    def validate_period(self) -> CompanyHistoryQuery:
+        if (
+            self.accepted_from is not None
+            and self.accepted_before is not None
+            and self.accepted_from >= self.accepted_before
+        ):
+            raise ValueError("accepted_from must precede accepted_before")
+        return self
 
 
 class CompanyRunHistoryItem(RunHistoryItem):

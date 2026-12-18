@@ -175,6 +175,72 @@ def test_company_and_project_history_keyset_through_django(
 @pytest.mark.integration
 @pytest.mark.e2e
 @pytest.mark.django_db(transaction=True)
+def test_company_filters_precede_project_and_company_limits(
+    reader_company,
+    tracker_over_http,
+    settings,
+    private_key_pem,
+    project_payload,
+    schema,
+):
+    settings.TRACKER_BASE_URL = tracker_over_http
+    browser, company, _, _ = reader_company
+    path = history_url(company)
+    headers = tracker_headers(private_key_pem, company.tenant_id, company.pk)
+    with httpx2.Client(base_url=tracker_over_http, trust_env=False) as tracker:
+        for catalog in ("fake_maps", "yandex_maps"):
+            post_project(tracker, headers, project_payload | {"catalog_code": catalog})
+        ids = [
+            start_run(tracker, headers, "fake_maps", f"day-{i}", single=True)
+            for i in range(5)
+        ]
+        other = start_run(tracker, headers, "yandex_maps", "other", single=True)
+    for run_id, instant, status in (
+        (ids[0], "2026-03-28T22:59:59.999999Z", "COMPLETED"),
+        (ids[1], "2026-03-28T23:00:00Z", "COMPLETED"),
+        (ids[2], "2026-03-29T21:59:59.999999Z", "COMPLETED"),
+        (ids[3], "2026-03-29T21:59:59.999999Z", "FAILED"),
+        (ids[4], "2026-03-29T22:00:00Z", "COMPLETED"),
+        (other, "2026-03-29T10:00:00Z", "COMPLETED"),
+    ):
+        query(
+            schema,
+            "UPDATE tracking_runs SET accepted_at = :instant, status = :status WHERE id = :id",
+            dict(instant=instant, status=status, id=run_id),
+        )
+    filters = dict(
+        catalog_code="fake_maps",
+        status="COMPLETED",
+        accepted_from="2026-03-29T00:00:00+01:00",
+        accepted_before="2026-03-30T00:00:00+02:00",
+    )
+    assert ids[1] not in [r["run_id"] for r in read(browser, path, limit=3)["items"]]
+    first = read(browser, path, limit=1, **filters)
+    assert [r["run_id"] for r in first["items"]] == [ids[2]]
+    second = read(browser, path, limit=1, cursor=first["next_cursor"], **filters)
+    assert [r["run_id"] for r in second["items"]] == [ids[1]]
+    assert second["next_cursor"] is None
+    assert read(browser, path, status="RUNNING")["items"] == []
+    for invalid in (
+        {"status": "UNKNOWN"},
+        {"catalog_code": "other"},
+        {"accepted_from": "2026-03-29T00:00:00"},
+        {"accepted_before": "1234567890"},
+        {
+            "accepted_from": filters["accepted_before"],
+            "accepted_before": filters["accepted_from"],
+        },
+        {
+            "accepted_from": filters["accepted_from"],
+            "accepted_before": filters["accepted_from"],
+        },
+    ):
+        assert browser.get(path, invalid).status_code == 422
+
+
+@pytest.mark.integration
+@pytest.mark.e2e
+@pytest.mark.django_db(transaction=True)
 def test_django_reads_running_and_partial_reports_with_pinned_project_settings(
     reader_company,
     tracker_over_http,
@@ -302,6 +368,14 @@ def test_history_retry_preserves_pagination_and_checks_company(
         "Client",
         lambda **kwargs: client_class(transport=httpx2.MockTransport(handle), **kwargs),
     )
-    assert read(browser, history_url(company), limit=3, cursor="opaque")["items"] == []
-    assert called == [{"limit": "3", "cursor": "opaque"}] * 2
+    params = {
+        "limit": "3",
+        "cursor": "opaque",
+        "catalog_code": "fake_maps",
+        "status": "FAILED",
+        "accepted_from": "2026-03-29T00:00:00+01:00",
+        "accepted_before": "2026-03-30T00:00:00+02:00",
+    }
+    assert read(browser, history_url(company), **params)["items"] == []
+    assert called == [params] * 2
     assert browser.get(history_url(company)).status_code == 404

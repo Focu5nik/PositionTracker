@@ -70,6 +70,19 @@ def test_fixture_ranking(case):
     assert {"outcome": position.outcome, "rank": position.rank} == case["expected"]
 
 
+@pytest.mark.parametrize("case", FIXTURE["cases"], ids=lambda case: case["id"])
+def test_demo_cases_follow_the_listing_across_local_location_ids(case):
+    request = request_for(case)
+    provider = FakeProvider(clock=lambda: OBSERVED_AT)
+    local = replace(request, location_id=case["location_id"] - 100)
+    assert provider.search(local) == provider.search(request)
+
+
+def test_unrelated_listing_with_same_local_id_gets_default_result():
+    request = replace(request_for(FIXTURE["cases"][0]), target_place_id="other")
+    assert FakeProvider().search(request).items[4] == SearchItem("other", 5)
+
+
 def test_fake_provider_truncates_window_and_can_simulate_one_scenario():
     request = request_for(FIXTURE["cases"][0])
     result = FakeProvider().search(replace(request, top_n=1))

@@ -1,0 +1,478 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { after, before, test } from "node:test";
+import { chromium } from "playwright-core";
+import { baseURL } from "./gateway-url.mjs";
+import { localTiles, mobileWidth } from "./tiles.mjs";
+
+let browser;
+before(async () => { browser = await chromium.launch({ channel: "chrome" }); });
+after(async () => browser?.close());
+
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+const select = (page, name) => page.getByRole("combobox", { name });
+const run = (status = "COMPLETED") => ({
+  run_id: randomUUID(), accepted_at: "2026-03-29T11:00:00Z", catalog_code: "fake_maps", status,
+});
+const historyPath = "/monitoring/?company_id=1";
+const direct = item => historyPath + "&run_id=" + item.run_id;
+
+async function setup(t, item = run()) {
+  const page = await browser.newPage({
+    baseURL,
+    timezoneId: "Europe/Berlin",
+    hasTouch: true,
+  });
+  t.after(() => page.context().close());
+  page.setDefaultTimeout(15000);
+  const state = {
+    requests: [], reports: [], details: 0, tiles: 0,
+    companies: [{ id: 1, name: "Coffee Demo", is_owner: true }],
+    history: () => ({ items: [item] }),
+    detail: () => ({
+      ...item, config: { company_id: 1, locations: [] }, skipped_location_ids: [],
+      check_count: 150, failed_check_count: 150, succeeded_check_count: 0,
+    }),
+    header: () => ({
+      run_id: item.run_id, company_id: 1, report_status: item.status, catalog_code: item.catalog_code,
+    }),
+    summary: () => ({
+      ...state.header(), total_checks: 150, valid_checks: 147, failed_checks: 0,
+      data_quality_excluded: 3, avg_found_rank: 5.0138, coverage_pct: 98, top3_pct: 2.04, top10_pct: 97.96,
+    }),
+    grid: () => ({ ...state.header(), grids: [] }),
+  };
+  await page.route("**/*", async route => {
+    const { pathname, searchParams, hostname } = new URL(route.request().url());
+    if (hostname !== "127.0.0.1") {
+      state.tiles++;
+      return route.abort();
+    }
+    if (!pathname.startsWith("/api/")) return route.continue();
+    const reply = json => typeof json === "number" ? route.fulfill({ status: json }) : route.fulfill({ json });
+    if (pathname === "/api/v1/companies") return reply(state.companies);
+    const [, id, path] = pathname.match(/^\/api\/v1\/companies\/(\d+)\/(.+)$/) ?? [];
+    if (path === "tracking-projects") return reply(await state.projects?.() ?? []);
+    if (path === "locations") return reply([{ id: 101, name: "Центр", is_active: true }]);
+    if (path === "tracking-runs") {
+      const params = Object.fromEntries(searchParams);
+      state.requests.push(params);
+      const data = await state.history(params, Number(id));
+      return reply(typeof data === "number" ? data : { company_id: Number(id), next_cursor: null, ...data });
+    }
+    if (path === "tracking-runs/" + item.run_id) {
+      state.details++;
+      return reply(await state.detail());
+    }
+    for (const part of ["summary", "grid"]) {
+      if (path === "tracking-runs/" + item.run_id + "/" + part) {
+        state.reports.push(part);
+        return reply(state[part]());
+      }
+    }
+    return reply(404);
+  });
+  return { page, state, item };
+}
+
+test("history stays visible until the report is ready and revalidates in place on return", async t => {
+  const { page, state, item } = await setup(t);
+  await page.goto(historyPath);
+  await button(page, "Создать проект").waitFor();
+  const detail = state.detail();
+  const gate = Promise.withResolvers();
+  state.detail = () => gate.promise;
+  await button(page, "Открыть").click();
+  await button(page, "Открываем…").waitFor();
+  assert.ok(await page.getByText(item.run_id).isVisible());
+  gate.resolve(detail);
+  await page.getByText("Итоги запуска").waitFor();
+
+  const projects = Promise.withResolvers();
+  const history = Promise.withResolvers();
+  state.projects = () => projects.promise;
+  state.history = () => history.promise;
+  await button(page, "К истории").click();
+  await page.getByText(item.run_id, { exact: true }).waitFor();
+  await button(page, "Создать проект").waitFor();
+  assert.equal(await page.getByText(/Загружаем/).count(), 0);
+  projects.resolve([]);
+  history.resolve({ items: [item] });
+  await page.locator('ul[aria-busy="false"]').waitFor();
+  assert.equal(await page.getByRole("listitem").count(), 1);
+  assert.equal(state.requests.length, 2);
+});
+
+test("refresh retains rows on timeout, replaces them on retry and clears them on forbidden", async t => {
+  const { page, state, item } = await setup(t);
+  await page.goto(historyPath);
+  await page.getByText(item.run_id).waitFor();
+  const gate = Promise.withResolvers();
+  state.history = () => gate.promise;
+  await button(page, "Обновить").click();
+  await page.locator('ul[aria-busy="true"]').waitFor();
+  assert.ok(await page.getByText(item.run_id).isVisible());
+  gate.resolve(504);
+  await page.getByRole("alert").waitFor();
+  assert.ok(await page.getByText(item.run_id).isVisible());
+  const next = run();
+  state.history = () => ({ items: [next] });
+  await button(page, "Повторить").click();
+  await page.getByText(next.run_id).waitFor();
+  assert.equal(await page.getByRole("listitem").count(), 1);
+  state.history = () => 403;
+  await button(page, "Обновить").click();
+  await page.getByText(/Сессия истекла/).waitFor();
+  assert.equal(await page.getByRole("listitem").count(), 0);
+});
+
+test("changing filters during report loading cancels navigation and reuses only matching rows", async t => {
+  const { page, state, item } = await setup(t);
+  const failed = run("FAILED");
+  const gate = Promise.withResolvers();
+  state.detail = () => gate.promise;
+  state.history = params => ({ items: [params.status ? failed : item] });
+  await page.goto(historyPath);
+  const started = page.waitForRequest("**/tracking-runs/" + item.run_id);
+  await button(page, "Открыть").click();
+  await started;
+  const aborted = page.waitForEvent("requestfailed", req => req.url().endsWith(item.run_id));
+  await select(page, "Статус").selectOption("FAILED");
+  await page.getByText(failed.run_id).waitFor();
+  gate.resolve(404);
+  await aborted;
+  assert.equal(new URL(page.url()).searchParams.has("run_id"), false);
+  const refresh = Promise.withResolvers();
+  state.history = () => refresh.promise;
+  await button(page, "Сбросить фильтры").click();
+  await page.getByText(item.run_id).waitFor();
+  assert.equal(await page.getByText(failed.run_id).count(), 0);
+  refresh.resolve({ items: [] });
+  await page.getByText("Пока нет запусков.").waitFor();
+});
+
+test("the seventh query evicts the oldest first page", async t => {
+  const { page, state, item } = await setup(t);
+  await page.goto(historyPath);
+  await page.getByText(item.run_id).waitFor();
+  for (let day = 1; day <= 6; day++) {
+    const row = run();
+    state.history = () => ({ items: [row] });
+    await page.getByLabel("Дата с").fill("2026-03-0" + day);
+    await page.getByText(row.run_id).waitFor();
+  }
+  const gate = Promise.withResolvers();
+  state.history = () => gate.promise;
+  await button(page, "Сбросить фильтры").click();
+  await page.getByText("Загружаем историю…").waitFor();
+  assert.equal(await page.getByRole("listitem").count(), 0);
+  gate.resolve({ items: [item] });
+  await page.getByText(item.run_id).waitFor();
+});
+
+test("a forbidden report discards snapshots before returning to history", async t => {
+  const { page, state } = await setup(t);
+  await page.goto(historyPath);
+  await button(page, "Создать проект").waitFor();
+  state.detail = () => 403;
+  await button(page, "Открыть").click();
+  await page.getByText(/Сессия истекла/).waitFor();
+  const gate = Promise.withResolvers();
+  state.projects = state.history = () => gate.promise;
+  await button(page, "К истории").click();
+  await page.getByText("Загружаем историю…").waitFor();
+  assert.ok(await page.getByText("Загружаем проект…").isVisible());
+  assert.equal(await page.getByRole("listitem").count(), 0);
+  gate.resolve(403);
+  await page.locator(".history").getByRole("alert").waitFor();
+});
+
+test("filters use local day boundaries, reset cursors and survive navigation", async t => {
+  const { page, state, item } = await setup(t);
+  const other = run("RUNNING");
+  state.history = params => params.cursor ? { items: [other] } : { items: [item], next_cursor: "opaque+/_=" };
+  await page.goto("/monitoring/");
+  await button(page, "Ещё").click();
+  await page.getByText(other.run_id).waitFor();
+  assert.equal(state.requests.at(-1).cursor, "opaque+/_=");
+  await select(page, "Каталог").selectOption("fake_maps");
+  await select(page, "Статус").selectOption("COMPLETED");
+  await page.getByLabel("Дата с").fill("2026-03-29");
+  await page.getByLabel("Дата по").fill("2026-03-29");
+  await button(page, "Открыть").click();
+  await page.getByText("5,0138").waitFor();
+  assert.deepEqual(state.requests.at(-1), {
+    catalog_code: "fake_maps", status: "COMPLETED",
+    accepted_from: "2026-03-29T00:00:00+01:00", accepted_before: "2026-03-30T00:00:00+02:00",
+  });
+  const url = new URL(page.url());
+  assert.equal(url.searchParams.get("company_id"), "1");
+  assert.equal(url.searchParams.get("run_id"), item.run_id);
+  await page.reload();
+  await page.getByText("147 / 150").waitFor();
+  await page.goBack();
+  await button(page, "Ещё").waitFor();
+  assert.equal(await page.getByLabel("Дата с").inputValue(), "2026-03-29");
+  assert.equal(await select(page, "Статус").inputValue(), "COMPLETED");
+  await button(page, "Ещё").click();
+  await page.getByText(other.run_id).waitFor();
+  await button(page, "Обновить").click();
+  await button(page, "Ещё").waitFor();
+  assert.equal(state.requests.at(-1).cursor, undefined);
+  assert.equal(state.requests.at(-1).status, "COMPLETED");
+  const count = state.requests.length;
+  await page.getByLabel("Дата по").fill("2026-03-28");
+  await page.getByText(/Проверьте даты/).waitFor();
+  assert.equal(state.requests.length, count);
+  state.history = () => ({ items: [] });
+  await page.getByLabel("Дата по").fill("2026-03-29");
+  await page.getByText("Нет запусков с такими фильтрами.").waitFor();
+  await button(page, "Сбросить фильтры").click();
+  await page.getByText("Пока нет запусков.").waitFor();
+  assert.deepEqual(state.requests.at(-1), {});
+});
+
+test("a failed next page retries the same cursor without dropping previous rows", async t => {
+  const { page, state, item } = await setup(t);
+  const next = run();
+  state.history = params => params.cursor ? 504 : { items: [item], next_cursor: "next" };
+  await page.goto(historyPath);
+  await button(page, "Ещё").click();
+  await page.getByText("Не удалось загрузить историю.").waitFor();
+  await page.getByText(item.run_id).waitFor();
+  state.history = () => ({ items: [next] });
+  await button(page, "Повторить").click();
+  await page.getByText(next.run_id).waitFor();
+  assert.equal(await page.getByRole("listitem").count(), 2);
+  assert.deepEqual(state.requests, [{}, { cursor: "next" }, { cursor: "next" }]);
+});
+
+for (const status of ["PENDING", "RUNNING"]) {
+  test(status + " direct link returns to history and waits for manual refresh", async t => {
+    const { page, state, item } = await setup(t, run(status));
+    await page.goto(direct(item) + "&catalog_code=fake_maps");
+    await page.getByText("Замер ещё выполняется").waitFor();
+    await page.getByRole("listitem").waitFor();
+    assert.equal(new URL(page.url()).searchParams.has("run_id"), false);
+    assert.equal(state.requests[0].catalog_code, "fake_maps");
+    assert.equal(await button(page, "Открыть").count(), 0);
+    item.status = "COMPLETED";
+    await page.waitForTimeout(1200);
+    assert.equal(state.details, 1);
+    assert.equal(state.tiles, 0);
+    assert.deepEqual(state.reports, []);
+    assert.equal(state.requests.length, 1);
+    await button(page, "Обновить").click();
+    await button(page, "Открыть").click();
+    await page.getByText("98 %").waitFor();
+    assert.equal(state.details, 2);
+  });
+}
+
+for (const status of ["COMPLETED", "PARTIAL_FAILED", "FAILED"]) {
+  test(status + " row and direct link verify details and show only applicable metrics", async t => {
+    const { page, state, item } = await setup(t, run(status));
+    await page.setViewportSize({ width: 360, height: 640 });
+    if (status === "PARTIAL_FAILED") {
+      const summary = state.summary();
+      state.summary = () => ({ ...summary, failed_checks: 2, data_quality_excluded: 1, top3_pct: 0, avg_found_rank: null });
+    }
+    await page.goto(historyPath);
+    await button(page, "Открыть").click();
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      if (attempt === 2) await page.goto(direct(item));
+      if (status === "FAILED") {
+        await page.getByText(/С ошибкой — 150/).waitFor();
+        assert.equal(await page.getByText("Средняя позиция").count(), 0);
+        assert.deepEqual(state.reports, []);
+      } else {
+        await page.getByText("Итоги запуска").waitFor();
+        assert.equal(state.reports.length, 2 * attempt);
+        if (status === "PARTIAL_FAILED") {
+          await page.getByText(/Часть проверок/).waitFor();
+          await page.getByText(/Ошибок — 2/).waitFor();
+          await page.getByText("0 %", { exact: true }).waitFor();
+          await page.getByText("—", { exact: true }).waitFor();
+        }
+      }
+      assert.equal(state.details, attempt);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
+    }
+    assert.equal(state.tiles, 0);
+  });
+}
+
+test("stale or inconsistent reports are hidden, empty plans explain skips, 404 clears results", async t => {
+  const { page, item, state } = await setup(t);
+  const correct = state.grid;
+  state.grid = () => ({ ...correct(), report_status: "RUNNING" });
+  await page.goto(direct(item));
+  await page.getByText(/не согласованы/).waitFor();
+  assert.equal(await page.getByText("147 / 150").count(), 0);
+  const grid = branch(3, 101);
+  const cell = grid.keyword_results[0].cells[0];
+  cell.state = "PENDING";
+  state.grid = () => ({ ...correct(), grids: [grid], keywords: [{ keyword_id: "b", text: "рядом" }] });
+  await button(page, "Повторить").click();
+  await page.getByText(/не согласованы/).waitFor();
+  cell.state = "MEASURED";
+  cell.col_no = 1;
+  await button(page, "Повторить").click();
+  await page.getByText(/не согласованы/).waitFor();
+  state.grid = () => ({ ...correct(), skipped_location_ids: [101] });
+  const detail = state.detail();
+  state.detail = () => ({
+    ...detail, check_count: 0, skipped_location_ids: [101],
+    config: { company_id: 1, locations: [{ location_id: 101, external_place_id: null }] },
+  });
+  state.summary = () => ({
+    ...state.header(), total_checks: 0, valid_checks: 0, failed_checks: 0, data_quality_excluded: 0,
+    avg_found_rank: null, coverage_pct: null, top3_pct: null, top10_pct: null,
+  });
+  await button(page, "Повторить").click();
+  await page.getByText("Для этого запуска нет точек проверки.").waitFor();
+  await page.getByText("Филиал №101 — нет карточки в каталоге").waitFor();
+  assert.equal(state.tiles, 0);
+  assert.equal(await page.locator(".grid-map").count(), 0);
+  await button(page, "К истории").click();
+  state.detail = () => 404;
+  await button(page, "Открыть").click();
+  await page.getByText("Запуск недоступен").waitFor();
+  assert.equal(await page.getByText("Итоги запуска").count(), 0);
+});
+
+test("a delayed history response cannot repopulate another company", async t => {
+  const { page, state, item } = await setup(t);
+  const second = run();
+  state.companies.push({ id: 2, name: "Вторая компания", is_owner: true });
+  let release;
+  state.history = (_, company) => company === 1
+    ? new Promise(resolve => { release = () => resolve({ items: [item] }); })
+    : { items: [second] };
+  await page.goto(historyPath + "&status=COMPLETED");
+  await page.getByText("Загружаем историю…").waitFor();
+  await page.getByText("Сменить компанию").click();
+  await page.getByText("Вторая компания").click();
+  await page.getByText(second.run_id).waitFor();
+  release();
+  await button(page, "Обновить").click();
+  await page.getByText(second.run_id).waitFor();
+  assert.equal(await page.getByText(item.run_id).count(), 0);
+  assert.deepEqual(state.requests.at(-1), {});
+});
+
+test("a stale filter request is cancelled and a changed run status blocks the report", async t => {
+  const { page, state, item } = await setup(t);
+  const old = run("FAILED");
+  let release;
+  state.history = params => params.status
+    ? { items: [item] }
+    : new Promise(resolve => { release = () => resolve({ items: [old] }); });
+  const started = page.waitForRequest("**/tracking-runs");
+  await page.goto(historyPath);
+  await started;
+  const aborted = page.waitForEvent("requestfailed", req => req.url().endsWith("/tracking-runs"));
+  await select(page, "Статус").selectOption("COMPLETED");
+  await page.getByText(item.run_id).waitFor();
+  release();
+  await aborted;
+  assert.equal(await page.getByText(old.run_id).count(), 0);
+  item.status = "RUNNING";
+  await button(page, "Открыть").click();
+  await page.getByText("Замер ещё выполняется").waitFor();
+  assert.deepEqual(state.reports, []);
+});
+
+function branch(size, location_id) {
+  const points = Array.from({ length: size ** 2 }, (_, index) => {
+    const row_no = Math.floor(index / size);
+    const col_no = index % size;
+    return { row_no, col_no, latitude: 55.8 - row_no * .01, longitude: 37.6 + col_no * .018 + (location_id - 101) };
+  });
+  const cells = points.map(({ row_no, col_no }, index) => {
+    const result = ["NOT_FOUND", "NO_DATA", "AMBIGUOUS", "FAILED"][index];
+    return { row_no, col_no, state: result === "FAILED" ? "FAILED" : "MEASURED",
+      outcome: result === "FAILED" ? null : result ?? "FOUND", rank: result ? null : [3, 4, 10, 11][index - 4] ?? 2 };
+  });
+  const empty = cells.map(cell => ({ ...cell, state: "MEASURED", outcome: "NO_DATA", rank: null }));
+  return {
+    grid_id: randomUUID(), location_id, grid_size: size, radius_m: 2000, points: points.reverse(),
+    keyword_results: [{ keyword_id: "b", cells: empty }, { keyword_id: "a", cells: [...cells.slice(3), ...cells.slice(0, 3)] }],
+  };
+}
+
+for (const size of [3, 5, 7]) {
+  test(size + "x" + size + " grid joins shuffled cells, preserves selection and fits the mobile screen", async t => {
+    const { page, state, item } = await setup(t, run("PARTIAL_FAILED"));
+    const tiles = await localTiles(page, size === 7);
+    await page.setViewportSize({ width: 360, height: 640 });
+    const grids = [branch(size, 101), branch(size, 102)];
+    state.grid = () => ({ ...state.header(), grids, skipped_location_ids: [],
+      keywords: [{ keyword_id: "a", text: "рядом" }, { keyword_id: "b", text: "с собой" }] });
+    const summary = state.summary();
+    state.summary = () => ({ ...summary, failed_checks: 2, data_quality_excluded: 1 });
+    await page.goto(direct(item));
+    await page.getByText("Центр", { exact: true }).waitFor({ state: "attached" });
+    await page.locator(".pin.chosen").waitFor();
+    assert.equal(await page.locator(".pin").count(), size ** 2);
+    const center = ["B2", "C3", "D4"][(size - 3) / 2];
+    assert.match(await page.locator(".chosen").innerText(), new RegExp(center));
+    const map = page.locator(".grid-map");
+    await map.scrollIntoViewIfNeeded();
+    assert.ok(await map.evaluate(node => {
+      const area = node.getBoundingClientRect();
+      return [...node.querySelectorAll(".pin")].every(pin => {
+        const rect = pin.getBoundingClientRect();
+        return rect.left >= area.left && rect.right <= area.right && rect.top >= area.top && rect.bottom <= area.bottom;
+      });
+    }));
+    if (size === 7) await page.getByText(/Не удалось загрузить подложку/).waitFor();
+    else await page.locator(".leaflet-tile-loaded").first().waitFor();
+    assert.ok(tiles.length);
+    for (const tile of tiles) {
+      assert.match(tile.url, /^https:\/\/tile\.openstreetmap\.org\/\d+\/\d+\/\d+\.png$/);
+      assert.equal(tile.referer, new URL(page.url()).origin + "/");
+    }
+    const rows = page.locator("tbody tr");
+    if (size === 3) assert.deepEqual(await rows.first().locator("td").allTextContents(), ["6", "33,33 %", "66,67 %", "66,67 %"]);
+    assert.deepEqual(await rows.last().locator("td").allTextContents(), ["—", "—", "—", "0 %"]);
+    assert.ok(await page.locator(".table-scroll").evaluate(el => el.scrollWidth > el.clientWidth));
+    const card = page.locator(".point-card");
+    await button(page, "A1 · Вне проверенного топа").tap();
+    await card.getByText("Точка A1").waitFor();
+    assert.match(await card.innerText(), /55\.80000, 37\.60000/);
+    await page.waitForFunction(() => {
+      const area = document.querySelector(".grid-map").getBoundingClientRect();
+      const popup = document.querySelector(".leaflet-popup")?.getBoundingClientRect();
+      const credit = document.querySelector(".leaflet-control-attribution").getBoundingClientRect();
+      return popup && popup.left >= area.left && popup.right <= area.right && popup.top >= area.top
+        && popup.bottom <= credit.top && credit.right <= area.right && credit.bottom <= area.bottom;
+    });
+    await page.getByRole("link", { name: "OpenStreetMap contributors" }).waitFor();
+    await button(page, "A2 · Недостаточно данных").press("Enter");
+    await card.getByText("Точка A2").waitFor();
+    await button(page, "A3 · Несколько совпадений").press("Space");
+    await card.getByText("Точка A3").waitFor();
+    await button(page, "Вся сетка").click();
+    const error = size === 3 ? "B1" : "A4";
+    await button(page, error + " · Техническая ошибка").click();
+    await card.getByText("Техническая ошибка").waitFor();
+    await page.waitForFunction(() => !document.querySelector(".leaflet-pan-anim"));
+    const transform = () => page.locator(".leaflet-map-pane").evaluate(el => el.style.transform);
+    const before = await transform();
+    await rows.last().locator("td").first().click();
+    assert.equal(await select(page, "Поисковая фраза").inputValue(), "b");
+    assert.equal(await transform(), before);
+    assert.match(await page.locator(".chosen").innerText(), new RegExp(error));
+    await card.getByText("Точка " + error).waitFor();
+    await select(page, "Филиал").selectOption("102");
+    await page.locator(".chosen").waitFor();
+    assert.match(await page.locator(".chosen").innerText(), new RegExp(center));
+    assert.equal(await select(page, "Филиал").locator(":checked").innerText(), "Филиал №102");
+    assert.equal(await card.count(), 0);
+    await select(page, "Поисковая фраза").selectOption("a");
+    assert.equal(await button(page, "рядом").getAttribute("aria-pressed"), "true");
+    assert.equal(await mobileWidth(page), 360);
+    assert.equal(state.reports.filter(part => part === "grid").length, 1);
+  });
+}
