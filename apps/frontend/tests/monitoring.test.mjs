@@ -38,7 +38,7 @@ async function open(t, projects = [project]) {
       if (path === company + "locations") return respond(await state.branches);
       if (path === company + "tracking-runs") {
         state.reads++;
-        return respond({ company_id: 1, items: state.items, next_cursor: null });
+        return respond({ company_id: 1, items: await state.items, next_cursor: null });
       }
     } else if (state.write && req.headers()["x-csrftoken"] === "fixture") {
       const entry = { path, method: req.method(), body: req.postDataJSON(), key: req.headers()["idempotency-key"] };
@@ -75,6 +75,7 @@ test("validate normalized keywords and create only Fake Maps at the 50 phrase bo
   await page.getByLabel("Радиус").selectOption("10000");
   await button(page, "Сохранить").click();
   await page.getByText("Настройки проекта сохранены.").waitFor();
+  await page.getByText(/Фраз в проекте — 50 · Сетка 7 × 7/).waitFor();
   assert.equal(state.writes.length, 1);
   assert.deepEqual(state.writes[0], {
     method: "POST", path: company + "tracking-projects", key: undefined,
@@ -147,6 +148,28 @@ test("active selection, missing listing, double click, retry and manual history 
   await page.getByText(/Запуск принят.*second/).waitFor();
   assert.notEqual(state.writes[2].key, state.writes[0].key);
   assert.deepEqual(state.writes[2].body, { catalogs: ["fake_maps"] });
+});
+
+test("accepted run cancels an older history read and refetches exactly once", async t => {
+  const { page, state } = await open(t);
+  const gate = Promise.withResolvers();
+  state.items = gate.promise;
+  const started = page.waitForRequest("**/tracking-runs");
+  await button(page, "Обновить").click();
+  await started;
+  const aborted = page.waitForEvent("requestfailed", req => req.method() === "GET" && req.url().endsWith("/tracking-runs"));
+  const run = { run_id: "new", catalog_code: "fake_maps", status: "PENDING", accepted_at: new Date().toISOString() };
+  state.write = (_, respond) => {
+    state.items = [run];
+    return respond({ runs: [run] }, 202);
+  };
+  await button(page, "Новый запуск").click();
+  await button(page, "Запустить замер").click();
+  await page.getByRole("listitem").getByText("new").waitFor();
+  gate.resolve([]);
+  await aborted;
+  assert.equal(state.reads, 3);
+  assert.equal(await page.getByRole("listitem").count(), 1);
 });
 
 test("accepted run hidden by the current filters offers a reset", async t => {

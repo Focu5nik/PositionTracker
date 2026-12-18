@@ -16,6 +16,7 @@ const run = (status = "COMPLETED") => ({
 });
 const historyPath = "/monitoring/?company_id=1";
 const direct = item => historyPath + "&run_id=" + item.run_id;
+const at = (page, ms) => page.clock.setFixedTime(new Date(Date.parse("2026-03-30T12:00:00Z") + ms));
 
 async function setup(t, item = run()) {
   const page = await browser.newPage({
@@ -67,7 +68,7 @@ async function setup(t, item = run()) {
     for (const part of ["summary", "grid"]) {
       if (path === "tracking-runs/" + item.run_id + "/" + part) {
         state.reports.push(part);
-        return reply(state[part]());
+        return reply(await state[part]());
       }
     }
     return reply(404);
@@ -75,8 +76,145 @@ async function setup(t, item = run()) {
   return { page, state, item };
 }
 
-test("history stays visible until the report is ready and revalidates in place on return", async t => {
+test("dashboard request counts for repeated navigation, refresh and launch previews", async t => {
+  const { page, state } = await setup(t);
+  await at(page, 0);
+  await localTiles(page);
+  state.projects = () => [{ id: "p", catalog_code: "fake_maps", config_version: 1,
+    keywords: ["рядом"], grid: { size: 3, radius_m: 2000 } }];
+  state.grid = () => ({ ...state.header(), grids: [branch(3, 101)], skipped_location_ids: [],
+    keywords: [{ keyword_id: "a", text: "рядом" }, { keyword_id: "b", text: "с собой" }] });
+  const counts = {};
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (!path.startsWith("/api/")) return;
+    const name = path.split("/").pop().replace(/^[\da-f-]{36}$/, "details");
+    counts[name] = (counts[name] ?? 0) + 1;
+  });
+  await page.goto(historyPath);
+  await button(page, "Новый запуск").waitFor();
+  await button(page, "Открыть").waitFor();
+  for (let i = 0; i < 2; i++) {
+    await button(page, "Открыть").click();
+    await page.getByText("Центр", { exact: true }).waitFor({ state: "attached" });
+    await button(page, "К истории").click();
+    await page.locator('ul[aria-busy="false"]').waitFor();
+  }
+  for (const status of ["COMPLETED", "", "COMPLETED", ""]) {
+    await select(page, "Статус").selectOption(status);
+    await page.locator('ul[aria-busy="false"]').waitFor();
+  }
+  const refreshed = page.waitForResponse("**/tracking-runs");
+  await button(page, "Обновить").click();
+  await refreshed;
+  await page.locator('ul[aria-busy="false"]').waitFor();
+  for (let i = 0; i < 2; i++) {
+    await button(page, "Новый запуск").click();
+    await button(page, "Запустить замер").waitFor();
+    await button(page, "Закрыть").click();
+  }
+  t.diagnostic(JSON.stringify({ counts, total: Object.values(counts).reduce((a, b) => a + b, 0) }));
+  assert.deepEqual(counts, {
+    companies: 1, "tracking-projects": 3, "tracking-runs": 3, details: 2, summary: 1, grid: 1, locations: 3,
+  });
+});
+
+test("five openings of one partial report check access every time", async t => {
+  const { page, state } = await setup(t, run("PARTIAL_FAILED"));
+  await at(page, 0);
+  await page.goto(historyPath);
+  for (let i = 0; i < 5; i++) {
+    await button(page, "Открыть").click();
+    await page.getByText(/Часть проверок/).waitFor();
+    await page.getByText("147 / 150").waitFor();
+    await button(page, "К истории").click();
+  }
+  t.diagnostic(JSON.stringify({ details: state.details, parts: state.reports, total: state.details + state.reports.length }));
+  assert.equal(state.details, 5);
+  assert.deepEqual([...state.reports].sort(), ["grid", "summary"]);
+});
+
+test("cached results stay hidden during access checks and are discarded on 403", async t => {
   const { page, state, item } = await setup(t);
+  await localTiles(page);
+  const original = state.detail;
+  state.grid = () => ({ ...state.header(), grids: [branch(3, 101)], skipped_location_ids: [],
+    keywords: [{ keyword_id: "a", text: "рядом" }, { keyword_id: "b", text: "с собой" }] });
+  await page.goto(direct(item));
+  await page.locator(".pin.chosen").waitFor();
+  await button(page, "К истории").click();
+  const gate = Promise.withResolvers();
+  state.detail = () => gate.promise;
+  const started = page.waitForRequest("**/tracking-runs/" + item.run_id);
+  await button(page, "Открыть").click();
+  await started;
+  await button(page, "Открываем…").waitFor();
+  assert.equal(await page.locator(".grid-map, .report").count(), 0);
+  gate.resolve(403);
+  await page.getByText(/Сессия истекла/).waitFor();
+  assert.equal(await page.locator(".grid-map, .report").count(), 0);
+  assert.equal(state.reports.length, 2);
+  state.detail = original;
+  await button(page, "Повторить").click();
+  await page.locator(".pin.chosen").waitFor();
+  assert.equal(state.details, 3);
+  assert.equal(state.reports.length, 4);
+});
+
+test("a cached report cannot override a new active status", async t => {
+  const { page, state, item } = await setup(t);
+  await page.goto(direct(item));
+  await page.getByText("Итоги запуска").waitFor();
+  await button(page, "К истории").click();
+  await button(page, "Открыть").waitFor();
+  item.status = "RUNNING";
+  await button(page, "Открыть").click();
+  await page.getByText("Замер ещё выполняется").waitFor();
+  assert.equal(await page.getByText("Итоги запуска").count(), 0);
+  assert.equal(state.details, 2);
+  assert.equal(state.reports.length, 2);
+});
+
+test("leaving before grid completion cancels the request and never caches the summary alone", async t => {
+  const { page, state, item } = await setup(t);
+  const gate = Promise.withResolvers();
+  const original = state.grid;
+  state.grid = () => gate.promise;
+  await page.goto(historyPath);
+  const grid = page.waitForRequest("**/grid");
+  const summary = page.waitForResponse("**/summary");
+  await button(page, "Открыть").click();
+  await Promise.all([grid, summary]);
+  const aborted = page.waitForEvent("requestfailed", req => req.url().endsWith("/grid"));
+  await page.goBack();
+  await button(page, "Открыть").waitFor();
+  state.grid = original;
+  gate.resolve(original());
+  await aborted;
+  await button(page, "Открыть").click();
+  await page.getByText("Итоги запуска").waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("run_id"), item.run_id);
+  assert.deepEqual([...state.reports].sort(), ["grid", "grid", "summary", "summary"]);
+});
+
+test("unused report expires after 30 minutes and reopening restarts its lifetime", async t => {
+  const { page, state } = await setup(t);
+  await page.clock.install();
+  await page.goto(historyPath);
+  for (const [minutes, reads] of [[0, 2], [29, 2], [29, 2], [31, 4]]) {
+    if (minutes) await page.clock.fastForward(minutes * 60_000);
+    await button(page, "Открыть").click();
+    await page.getByText("Итоги запуска").waitFor();
+    assert.equal(state.reports.length, reads);
+    await button(page, "К истории").click();
+    await button(page, "Открыть").waitFor();
+  }
+  assert.equal(state.details, 4);
+});
+
+test("history stays visible until the report is ready and revalidates on return after expiry", async t => {
+  const { page, state, item } = await setup(t);
+  await at(page, 0);
   await page.goto(historyPath);
   await button(page, "Создать проект").waitFor();
   const detail = state.detail();
@@ -92,7 +230,10 @@ test("history stays visible until the report is ready and revalidates in place o
   const history = Promise.withResolvers();
   state.projects = () => projects.promise;
   state.history = () => history.promise;
+  await at(page, 30_000);
+  const reads = Promise.all([page.waitForRequest("**/tracking-runs"), page.waitForRequest("**/tracking-projects")]);
   await button(page, "К истории").click();
+  await reads;
   await page.getByText(item.run_id, { exact: true }).waitFor();
   await button(page, "Создать проект").waitFor();
   assert.equal(await page.getByText(/Загружаем/).count(), 0);
@@ -128,6 +269,7 @@ test("refresh retains rows on timeout, replaces them on retry and clears them on
 
 test("changing filters during report loading cancels navigation and reuses only matching rows", async t => {
   const { page, state, item } = await setup(t);
+  await at(page, 0);
   const failed = run("FAILED");
   const gate = Promise.withResolvers();
   state.detail = () => gate.promise;
@@ -144,11 +286,51 @@ test("changing filters during report loading cancels navigation and reuses only 
   assert.equal(new URL(page.url()).searchParams.has("run_id"), false);
   const refresh = Promise.withResolvers();
   state.history = () => refresh.promise;
+  await at(page, 10_000);
   await button(page, "Сбросить фильтры").click();
   await page.getByText(item.run_id).waitFor();
   assert.equal(await page.getByText(failed.run_id).count(), 0);
   refresh.resolve({ items: [] });
   await page.getByText("Пока нет запусков.").waitFor();
+});
+
+test("return at 9999 ms reuses history, return at 10000 ms refreshes only history", async t => {
+  const { page, state, item } = await setup(t);
+  let projectReads = 0;
+  state.projects = () => { projectReads++; return []; };
+  await at(page, 0);
+  await page.goto(historyPath);
+  await button(page, "Создать проект").waitFor();
+  for (const ms of [9999, 10000]) {
+    await button(page, "Открыть").click();
+    await page.getByText("Итоги запуска").waitFor();
+    await at(page, ms);
+    if (ms === 10000) state.history = () => ({ items: [] });
+    await button(page, "К истории").click();
+    if (ms === 9999) await page.getByText(item.run_id, { exact: true }).waitFor();
+    else await page.getByText("Пока нет запусков.").waitFor();
+    assert.equal(state.requests.length, ms === 9999 ? 1 : 2);
+    assert.equal(projectReads, 1);
+  }
+});
+
+test("refresh cancels a late next page and refetches only the first cursor", async t => {
+  const { page, state, item } = await setup(t);
+  const next = run();
+  const gate = Promise.withResolvers();
+  state.history = params => params.cursor ? gate.promise : { items: [item], next_cursor: "older" };
+  await page.goto(historyPath);
+  const started = page.waitForRequest("**/tracking-runs?cursor=older");
+  await button(page, "Ещё").click();
+  await started;
+  state.history = () => ({ items: [next] });
+  const aborted = page.waitForEvent("requestfailed", req => req.url().endsWith("cursor=older"));
+  await button(page, "Обновить").click();
+  await page.getByText(next.run_id).waitFor();
+  gate.resolve({ items: [run()] });
+  await aborted;
+  assert.deepEqual(state.requests, [{}, { cursor: "older" }, {}]);
+  assert.equal(await page.getByRole("listitem").count(), 1);
 });
 
 test("the seventh query evicts the oldest first page", async t => {
@@ -184,11 +366,13 @@ test("a forbidden report discards snapshots before returning to history", async 
   assert.ok(await page.getByText("Загружаем проект…").isVisible());
   assert.equal(await page.getByRole("listitem").count(), 0);
   gate.resolve(403);
-  await page.locator(".history").getByRole("alert").waitFor();
+  await page.getByRole("alert").waitFor();
+  assert.equal(await button(page, "Создать проект").count(), 0);
 });
 
 test("filters use local day boundaries, reset cursors and survive navigation", async t => {
   const { page, state, item } = await setup(t);
+  await at(page, 0);
   const other = run("RUNNING");
   state.history = params => params.cursor ? { items: [other] } : { items: [item], next_cursor: "opaque+/_=" };
   await page.goto("/monitoring/");
@@ -225,6 +409,7 @@ test("filters use local day boundaries, reset cursors and survive navigation", a
   await page.getByText(/Проверьте даты/).waitFor();
   assert.equal(state.requests.length, count);
   state.history = () => ({ items: [] });
+  await at(page, 10_000);
   await page.getByLabel("Дата по").fill("2026-03-29");
   await page.getByText("Нет запусков с такими фильтрами.").waitFor();
   await button(page, "Сбросить фильтры").click();
@@ -335,10 +520,17 @@ test("stale or inconsistent reports are hidden, empty plans explain skips, 404 c
   assert.equal(state.tiles, 0);
   assert.equal(await page.locator(".grid-map").count(), 0);
   await button(page, "К истории").click();
+  const reads = state.reports.length;
+  const allowed = state.detail;
   state.detail = () => 404;
   await button(page, "Открыть").click();
   await page.getByText("Запуск недоступен").waitFor();
   assert.equal(await page.getByText("Итоги запуска").count(), 0);
+  assert.equal(state.reports.length, reads);
+  state.detail = allowed;
+  await button(page, "Повторить").click();
+  await page.getByText("Для этого запуска нет точек проверки.").waitFor();
+  assert.equal(state.reports.length, reads + 2);
 });
 
 test("a delayed history response cannot repopulate another company", async t => {

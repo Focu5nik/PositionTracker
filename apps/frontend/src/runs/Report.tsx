@@ -1,50 +1,66 @@
 import { useEffect, useState } from "react";
-import { ApiError, errorText, readBranches, readReport, type Company } from "../api";
-import { useCompanyRead, type CompanyCache } from "../useCompanyRead";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { active, ApiError, errorText, readRun, type Company } from "../api";
+import { branchesQuery, withTimeout } from "../queryClient";
 import { GridMap } from "./GridMap";
 import { PhraseTable } from "./PhraseTable";
 import { InconsistentReport, metric, type Grid } from "./points";
 import { catalogs, statuses } from "./labels";
+import { useReportParts, type CheckedRun } from "./queries";
 
-type Result = NonNullable<Awaited<ReturnType<typeof readReport>>>;
 type Back = (active?: boolean) => void;
 
-export function useReport(companyId: number, runId: string | null, back: Back, cache: CompanyCache) {
-  const [result, setResult] = useState<{ id: string; report?: Result; error?: string }>();
+export function useReport(companyId: number, params: URLSearchParams, back: Back) {
+  const client = useQueryClient();
+  const [check, setCheck] = useState<{ params: URLSearchParams; allowed?: CheckedRun; error?: unknown }>();
   const [revision, setRevision] = useState(0);
 
   useEffect(() => {
+    const runId = params.get("run_id");
     if (runId === null) {
-      setResult(undefined);
+      setCheck(undefined);
       return;
     }
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
-    readReport(companyId, runId, signal).then(report => {
+    const signal = withTimeout(controller.signal);
+    const key = ["report", companyId, runId.toLowerCase()];
+    readRun(companyId, runId, signal).then(run => {
       if (controller.signal.aborted) return;
-      if (!report) return back(true);
-      setResult({ id: runId, report });
+      if (run.status !== "COMPLETED" && run.status !== "PARTIAL_FAILED") {
+        client.removeQueries({ queryKey: key });
+        if (active(run.status)) return back(true);
+        if (run.status !== "FAILED") throw new Error();
+      }
+      setCheck({ params, allowed: { run, signal } });
     }).catch(reason => {
       if (controller.signal.aborted) return;
-      controller.abort();
-      if (reason instanceof ApiError && [401, 403].includes(reason.status)) cache.clear();
-      const error = reason instanceof ApiError && reason.status === 404 ? "Запуск недоступен"
-        : reason instanceof InconsistentReport ? "Данные отчёта не согласованы. Повторите загрузку."
-        : errorText(reason, "Не удалось загрузить отчёт.");
-      setResult({ id: runId, error });
+      if (reason instanceof ApiError && [401, 403].includes(reason.status)) client.clear();
+      if (reason instanceof ApiError && reason.status === 404) client.removeQueries({ queryKey: key });
+      setCheck({ params, error: reason });
     });
     return () => controller.abort();
-  }, [companyId, runId, back, revision, cache]);
+  }, [companyId, params, back, revision, client]);
+
+  const current = check?.params === params ? check : undefined;
+  const run = current?.allowed?.run;
+  const parts = useReportParts(companyId, current?.allowed);
+  const reason = current?.error ?? parts.error;
+  const error = !reason ? undefined
+    : reason instanceof ApiError && reason.status === 404 ? "Запуск недоступен"
+    : reason instanceof InconsistentReport ? "Данные отчёта не согласованы. Повторите загрузку."
+    : errorText(reason, "Не удалось загрузить отчёт.");
+  const report = run?.status === "FAILED" ? { run, summary: null, grids: [], skipped: undefined }
+    : run && parts.data ? { run, ...parts.data } : undefined;
 
   function retry() {
-    setResult(undefined);
+    setCheck(undefined);
     setRevision(n => n + 1);
   }
-  return { ...(result?.id === runId ? result : {}), retry };
+  return { report, error, retry };
 }
 
-export function Report({ company, back, cache, report, error, retry }: {
-  company: Company; back: Back; cache: CompanyCache;
+export function Report({ company, back, report, error, retry }: {
+  company: Company; back: Back;
 } & ReturnType<typeof useReport>) {
   return (
     <div className="workspace">
@@ -57,14 +73,14 @@ export function Report({ company, back, cache, report, error, retry }: {
         <button onClick={retry}>Повторить</button>
       </div> : !report ? <p role="status">Проверяем статус запуска…</p> : <>
         <Summary {...report} />
-        {report.grids.length > 0 && <BranchReport companyId={company.id} grids={report.grids} cache={cache} />}
+        {report.grids.length > 0 && <BranchReport companyId={company.id} grids={report.grids} />}
       </>}
     </div>
   );
 }
 
-function BranchReport({ companyId, grids, cache }: { companyId: number; grids: Grid[]; cache: CompanyCache }) {
-  const { data: branches } = useCompanyRead(companyId, readBranches, "Недоступны названия филиалов.", cache.branches);
+function BranchReport({ companyId, grids }: { companyId: number; grids: Grid[] }) {
+  const { data: branches } = useQuery(branchesQuery(companyId));
   const [grid, setGrid] = useState(grids[0]);
   const [keyword, setKeyword] = useState(grid.phrases[0].keyword_id);
   const [selected, select] = useState(grid.center);
@@ -95,7 +111,7 @@ function BranchReport({ companyId, grids, cache }: { companyId: number; grids: G
   </>;
 }
 
-function Summary({ run, summary, skipped }: Result) {
+function Summary({ run, summary, skipped }: NonNullable<ReturnType<typeof useReport>["report"]>) {
   const missing = (skipped ?? run.skipped_location_ids).map(id => {
     const branch = run.config.locations.find(location => location.location_id === id);
     return `Филиал №${id}` + (branch?.external_place_id === null ? " — нет карточки в каталоге" : "");

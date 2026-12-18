@@ -218,7 +218,7 @@ test("fresh Coffee Demo handles concurrent edits, a lost receipt and a historica
   await page.getByText(/Фраз в проекте — 1 · Сетка 3 × 3/).waitFor();
   await button(page, "Открыть").click();
   await checkGrid();
-  assert.equal(gridReads, 3);
+  assert.equal(gridReads, 2);
   await page.setViewportSize({ width: 1440, height: 900 });
   await button(page, "Вся сетка").click();
   await button(page, "C3 · Позиция 11").click();

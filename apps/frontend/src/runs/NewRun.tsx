@@ -1,21 +1,22 @@
 import { useState, type FormEvent } from "react";
-import { ApiError, errorText, readBranches, submitRun, type Attempt, type Project } from "../api";
+import { useQuery } from "@tanstack/react-query";
+import { ApiError, errorText, submitRun, type Attempt, type Project } from "../api";
 import { Dialog } from "../Dialog";
-import { useCompanyRead, type CompanyCache } from "../useCompanyRead";
+import { branchesQuery } from "../queryClient";
 
 type Props = {
   companyId: number;
   project: Project;
   checkingProject: boolean;
-  cache: CompanyCache;
   token?: string;
   close: () => void;
   accepted: (id: string) => void;
 };
 
-export function NewRun({ companyId, project, token, close, accepted, checkingProject, cache }: Props) {
-  const { data: branches, error, refresh, loading } =
-    useCompanyRead(companyId, readBranches, "Не удалось загрузить филиалы.", cache.branches);
+export function NewRun({ companyId, project, token, close, accepted, checkingProject }: Props) {
+  const { data: branches, error, refetch, fetchStatus } =
+    useQuery({ ...branchesQuery(companyId), refetchOnMount: "always" });
+  const loading = fetchStatus !== "idle";
   const checking = checkingProject || loading;
   const [selected, setSelected] = useState<number[]>();
   const [retry, setRetry] = useState<Attempt>();
@@ -60,8 +61,8 @@ export function NewRun({ companyId, project, token, close, accepted, checkingPro
         <p>{keywords.map(text => `«${text}»`).join(", ")}</p>
       </div>
       {error ? <>
-        <p role="alert">{error}</p>
-        <button onClick={refresh}>Повторить</button>
+        <p role="alert">{errorText(error, "Не удалось загрузить филиалы.")}</p>
+        <button disabled={loading} onClick={() => void refetch()}>Повторить</button>
       </> : !branches || (loading && !branches.length) ? <p role="status">Загружаем филиалы…</p>
         : !branches.length ? <p>Нет активных филиалов.</p> : (
           <form onSubmit={submit}>

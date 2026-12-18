@@ -134,7 +134,7 @@ export async function readRuns(id: number, query: string, signal: AbortSignal) {
   return page;
 }
 
-type RunDetails = Run & {
+export type RunDetails = Run & {
   config: { company_id: number; locations: { location_id: number; external_place_id: string | null }[] };
   check_count: number;
   failed_check_count: number;
@@ -159,25 +159,32 @@ export function active(status: Run["status"]) {
   return status === "PENDING" || status === "RUNNING";
 }
 
-export async function readReport(id: number, runId: string, signal: AbortSignal) {
+export async function readRun(id: number, runId: string, signal: AbortSignal) {
   if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(runId)) throw new ApiError(404);
   runId = runId.toLowerCase();
   const path = "tracking-runs/" + encodeURIComponent(runId);
   const run = await request<RunDetails>(id, path, signal);
   if (run.run_id !== runId || run.config.company_id !== id) throw new ApiError(404);
-  if (active(run.status)) return null;
-  if (run.status === "FAILED") return { run, summary: null, grids: [] };
-  if (run.status !== "COMPLETED" && run.status !== "PARTIAL_FAILED") throw new Error();
+  return run;
+}
 
+export async function readReportParts(run: RunDetails, signal: AbortSignal) {
+  const { run_id: runId, config: { company_id: id } } = run;
+  const path = "tracking-runs/" + encodeURIComponent(runId);
+  const controller = new AbortController();
+  const shared = AbortSignal.any([signal, controller.signal]);
   const [summary, grid] = await Promise.all([
-    request<RunSummary>(id, path + "/summary", signal),
-    request<ReportHeader & GridReport>(id, path + "/grid", signal),
-  ]);
+    request<RunSummary>(id, path + "/summary", shared),
+    request<ReportHeader & GridReport>(id, path + "/grid", shared),
+  ]).catch(error => {
+    controller.abort();
+    throw error;
+  });
   if ([summary, grid].some(part => part.run_id !== runId || part.company_id !== id
       || part.report_status !== run.status || part.catalog_code !== run.catalog_code)) {
     throw new InconsistentReport();
   }
-  return { run, summary, grids: buildGrids(grid), skipped: grid.skipped_location_ids };
+  return { summary, grids: buildGrids(grid), skipped: grid.skipped_location_ids };
 }
 
 export async function submitRun(id: number, attempt: Attempt, signal: AbortSignal, token?: string) {

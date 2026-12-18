@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
-import { active, ApiError, errorText, readRuns, type RunPage } from "../api";
+import { useQueryClient } from "@tanstack/react-query";
+import { active, ApiError, errorText } from "../api";
 import { catalogs, statuses } from "./labels";
+import { refreshHistory, useHistory } from "./queries";
 
 function boundary(value: string, nextDay: boolean) {
   const date = new Date(value + "T00:00:00");
@@ -15,14 +16,13 @@ function boundary(value: string, nextDay: boolean) {
 
 type Props = {
   companyId: number;
-  cache: Map<string, RunPage>;
   params: URLSearchParams;
   receipt: string;
   navigate: (next: URLSearchParams) => void;
 };
 
-export function History({ companyId, params, navigate, receipt, cache }: Props) {
-  const [revision, setRevision] = useState(0);
+export function History({ companyId, params, navigate, receipt }: Props) {
+  const client = useQueryClient();
   const catalog = params.get("catalog_code") ?? "";
   const status = params.get("status") ?? "";
   const from = params.get("from") ?? "";
@@ -35,6 +35,7 @@ export function History({ companyId, params, navigate, receipt, cache }: Props) 
   if (status) query.set("status", status);
   if (start) query.set("accepted_from", start);
   if (end) query.set("accepted_before", end);
+  const filters = query.toString();
 
   function change(name: string, value: string) {
     const next = new URLSearchParams(params);
@@ -66,74 +67,36 @@ export function History({ companyId, params, navigate, receipt, cache }: Props) 
         </label>
         <label>Дата с<input type="date" value={from} onChange={event => change("from", event.target.value)} /></label>
         <label>Дата по<input type="date" value={to} onChange={event => change("to", event.target.value)} /></label>
-        <button className="secondary" disabled={invalid} onClick={() => setRevision(n => n + 1)}>Обновить</button>
+        <button className="secondary" disabled={invalid}
+          onClick={() => void refreshHistory(client, companyId, filters)}>Обновить</button>
       </div>
       {invalid ? <p role="alert">Проверьте даты. Начало периода должно быть не позднее конца.</p>
-        : <Pages key={`${query}:${receipt}:${revision}`} companyId={companyId} query={query.toString()}
-            receipt={receipt} cache={cache} opening={params.get("run_id")} open={id => change("run_id", id)} />}
+        : <Pages companyId={companyId} query={filters} receipt={receipt}
+            opening={params.get("run_id")} open={id => change("run_id", id)} />}
     </div>
   );
 }
 
-function Pages({ companyId, query, receipt, open, cache, opening }: {
-  companyId: number; query: string; receipt: string; open: (id: string) => void;
-  cache: Map<string, RunPage>; opening: string | null;
+function Pages({ companyId, query, receipt, open, opening }: {
+  companyId: number; query: string; receipt: string;
+  open: (id: string) => void; opening: string | null;
 }) {
-  const [page, setPage] = useState(() => cache.get(query));
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [request, setRequest] = useState({ cursor: "" });
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const params = new URLSearchParams(query);
-    if (request.cursor) params.set("cursor", request.cursor);
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
-    readRuns(companyId, params.toString(), signal).then(next => {
-      if (controller.signal.aborted) return;
-      if (request.cursor) {
-        setPage(prev => prev && { ...next, items: [...prev.items, ...next.items] });
-      } else {
-        cache.delete(query);
-        if (cache.size >= 6) cache.delete(cache.keys().next().value!);
-        cache.set(query, next);
-        setPage(next);
-      }
-    }).catch(reason => {
-      if (controller.signal.aborted) return;
-      if (reason instanceof ApiError && [401, 403, 404].includes(reason.status)) {
-        cache.clear();
-        setPage(undefined);
-      } else if (reason instanceof ApiError && reason.status === 422 && !request.cursor) {
-        cache.delete(query);
-        setPage(undefined);
-      }
-      setError(reason instanceof ApiError && reason.status === 422
-        ? "Проверьте параметры истории." : errorText(reason, "Не удалось загрузить историю."));
-    }).finally(() => {
-      if (!controller.signal.aborted) setLoading(false);
-    });
-    return () => controller.abort();
-  }, [companyId, query, request, cache]);
-
-  function load(cursor: string) {
-    setError("");
-    setLoading(true);
-    setRequest({ cursor });
-  }
-
-  const next = page?.next_cursor;
+  const history = useHistory(companyId, query);
+  const { data, error, isFetching: loading, isFetchingNextPage, fetchNextPage, hasNextPage } = history;
+  const invalid = error instanceof ApiError && error.status === 422;
+  const items = invalid && !history.isFetchNextPageError ? undefined : data?.pages.flatMap(page => page.items);
+  const retry = history.isFetchNextPageError ? fetchNextPage : history.refetch;
   return <>
-    {loading && page && !request.cursor && <span className="refreshing" role="status">Обновляем историю…</span>}
-    {receipt && query && page && !loading && !error && !page.items.some(run => run.run_id === receipt) &&
+    {loading && items && !isFetchingNextPage && <span className="refreshing" role="status">Обновляем историю…</span>}
+    {receipt && query && items && !loading && !error && !items.some(run => run.run_id === receipt) &&
       <p className="hint">Новый запуск не виден в списке. Попробуйте сбросить фильтры.</p>}
-    {page && (page.items.length === 0
+    {items && (items.length === 0
       ? <p>{query ? "Нет запусков с такими фильтрами." : "Пока нет запусков."}</p>
       : <>
         <div className="columns" aria-hidden="true">
           <span>Дата и время</span><span>Каталог</span><span>Статус</span><span>ID запуска</span><span />
         </div>
-        <ul aria-busy={loading}>{page.items.map(run => (
+        <ul aria-busy={loading}>{items.map(run => (
           <li key={run.run_id}>
             <time dateTime={run.accepted_at}>{new Date(run.accepted_at).toLocaleString("ru-RU")}</time>
             <span className="catalog">{catalogs[run.catalog_code]}</span>
@@ -144,13 +107,15 @@ function Pages({ companyId, query, receipt, open, cache, opening }: {
           </li>
         ))}</ul>
       </>)}
-    {loading && !page && <p role="status">Загружаем историю…</p>}
-    {error ? <div className="bar"><span role="alert">{error}</span>
-      <button onClick={() => load(page ? request.cursor : "")}>Повторить</button>
-    </div> : next && (!loading || request.cursor) &&
+    {loading && !items && <p role="status">Загружаем историю…</p>}
+    {error ? <div className="bar"><span role="alert">
+      {invalid ? "Проверьте параметры истории." : errorText(error, "Не удалось загрузить историю.")}
+    </span>
+      <button disabled={loading} onClick={() => void retry()}>Повторить</button>
+    </div> : hasNextPage && items && (!loading || isFetchingNextPage) &&
       <div className="bar page-actions">
-        <span>Показано запусков — {page.items.length}</span>
-        <button className="secondary" disabled={loading} onClick={() => load(next)}>
+        <span>Показано запусков — {items.length}</span>
+        <button className="secondary" disabled={loading} onClick={() => void fetchNextPage()}>
           {loading ? "Загружаем ещё…" : "Ещё"}
         </button>
       </div>}
