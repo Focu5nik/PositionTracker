@@ -1,5 +1,5 @@
 import { QueryCache, QueryClient, queryOptions } from "@tanstack/react-query";
-import { ApiError, readBranches, readProject } from "./api";
+import { ApiError, readBranches, readProject, type ProjectCatalog } from "./api";
 
 export function createCompanyClient(onDenied: (error: ApiError) => void) {
   return new QueryClient({
@@ -26,10 +26,10 @@ export function withTimeout(signal: AbortSignal) {
   return AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
 }
 
-export function projectQuery(companyId: number) {
+export function projectQuery(companyId: number, catalog: ProjectCatalog) {
   return queryOptions({
-    queryKey: ["project", companyId],
-    queryFn: ({ signal }) => readProject(companyId, withTimeout(signal)),
+    queryKey: ["project", companyId, catalog],
+    queryFn: ({ signal }) => readProject(companyId, catalog, withTimeout(signal)),
     staleTime: 30_000,
   });
 }

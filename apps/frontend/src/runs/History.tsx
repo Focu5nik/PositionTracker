@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { active, ApiError, errorText } from "../api";
 import { catalogs, statuses } from "./labels";
 import { refreshHistory, useHistory } from "./queries";
+import { RunSettings } from "./RunSettings";
 
 function boundary(value: string, nextDay: boolean) {
   const date = new Date(value + "T00:00:00");
@@ -50,7 +51,12 @@ export function History({ companyId, params, navigate, receipt }: Props) {
       <div className="bar">
         <h2>История запусков</h2>
         {(query.size > 0 || invalid) &&
-          <button className="secondary" onClick={() => navigate(new URLSearchParams())}>Сбросить фильтры</button>}
+          <button className="secondary" onClick={() => {
+            const next = new URLSearchParams();
+            const source = params.get("project_catalog");
+            if (source) next.set("project_catalog", source);
+            navigate(next);
+          }}>Сбросить фильтры</button>}
       </div>
       <div className="filters">
         <label>Каталог
@@ -94,14 +100,14 @@ function Pages({ companyId, query, receipt, open, opening }: {
       ? <p>{query ? "Нет запусков с такими фильтрами." : "Пока нет запусков."}</p>
       : <>
         <div className="columns" aria-hidden="true">
-          <span>Дата и время</span><span>Каталог</span><span>Статус</span><span>ID запуска</span><span />
+          <span>Дата и время</span><span>Каталог</span><span>Статус</span><span>Настройки</span><span />
         </div>
         <ul aria-busy={loading}>{items.map(run => (
           <li key={run.run_id}>
             <time dateTime={run.accepted_at}>{new Date(run.accepted_at).toLocaleString("ru-RU")}</time>
             <span className="catalog">{catalogs[run.catalog_code]}</span>
             <span className={`status ${run.status}`}>{statuses[run.status]}</span>
-            <code>{run.run_id}</code>
+            <div className="history-settings"><RunSettings settings={run.settings} /></div>
             {!active(run.status) && <button className="secondary" disabled={opening === run.run_id}
               onClick={() => open(run.run_id)}>{opening === run.run_id ? "Открываем…" : "Открыть"}</button>}
           </li>

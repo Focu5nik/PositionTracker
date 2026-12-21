@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { active, ApiError, errorText, readRun, type Company } from "../api";
+import { active, ApiError, errorText, readRun, type Branch, type Company } from "../api";
 import { branchesQuery, withTimeout } from "../queryClient";
 import { GridMap } from "./GridMap";
 import { PhraseTable } from "./PhraseTable";
 import { InconsistentReport, metric, type Grid } from "./points";
-import { catalogs, statuses } from "./labels";
+import { branchLabel, catalogs, statuses } from "./labels";
 import { useReportParts, type CheckedRun } from "./queries";
+import { RunSettings } from "./RunSettings";
 
 type Back = (active?: boolean) => void;
 
@@ -62,6 +63,10 @@ export function useReport(companyId: number, params: URLSearchParams, back: Back
 export function Report({ company, back, report, error, retry }: {
   company: Company; back: Back;
 } & ReturnType<typeof useReport>) {
+  const { data: branches } = useQuery({
+    ...branchesQuery(company.id),
+    enabled: !!report && (report.grids.length > 0 || (report.skipped ?? report.run.skipped_location_ids).length > 0),
+  });
   return (
     <div className="workspace">
       <div className="bar">
@@ -72,18 +77,18 @@ export function Report({ company, back, report, error, retry }: {
         <span role="alert">{error}</span>
         <button onClick={retry}>Повторить</button>
       </div> : !report ? <p role="status">Проверяем статус запуска…</p> : <>
-        <Summary {...report} />
-        {report.grids.length > 0 && <BranchReport companyId={company.id} grids={report.grids} />}
+        <Summary {...report} branches={branches} />
+        {report.grids.length > 0 && <BranchReport branches={branches} grids={report.grids} />}
       </>}
     </div>
   );
 }
 
-function BranchReport({ companyId, grids }: { companyId: number; grids: Grid[] }) {
-  const { data: branches } = useQuery(branchesQuery(companyId));
+function BranchReport({ branches, grids }: { branches?: Branch[]; grids: Grid[] }) {
   const [grid, setGrid] = useState(grids[0]);
   const [keyword, setKeyword] = useState(grid.phrases[0].keyword_id);
   const [selected, select] = useState(grid.center);
+  const current = branches?.find(branch => branch.id === grid.location_id);
   return <>
     <div className="filters map-filters">
       <label>Филиал
@@ -94,7 +99,7 @@ function BranchReport({ companyId, grids }: { companyId: number; grids: Grid[] }
         }}>
           {grids.map(item => (
             <option key={item.key} value={item.location_id}>
-              {branches?.find(branch => branch.id === item.location_id)?.name || `Филиал №${item.location_id}`}
+              {branchLabel(item.location_id, branches?.find(branch => branch.id === item.location_id))}
             </option>
           ))}
         </select>
@@ -104,17 +109,17 @@ function BranchReport({ companyId, grids }: { companyId: number; grids: Grid[] }
           {grid.phrases.map(phrase => <option key={phrase.keyword_id} value={phrase.keyword_id}>{phrase.text}</option>)}
         </select>
       </label>
-      <p>Сетка {grid.grid_size} × {grid.grid_size} · Радиус {grid.radius_m} м</p>
+      <p>{current?.address && <span className="current-branch">{branchLabel(grid.location_id, current)}</span>}Сетка {grid.grid_size} × {grid.grid_size} · Радиус {grid.radius_m} м</p>
     </div>
     <GridMap key={grid.key} grid={grid} keyword={keyword} selected={selected} select={select} />
     <PhraseTable grid={grid} keyword={keyword} choose={setKeyword} />
   </>;
 }
 
-function Summary({ run, summary, skipped }: NonNullable<ReturnType<typeof useReport>["report"]>) {
+function Summary({ run, summary, skipped, branches }: NonNullable<ReturnType<typeof useReport>["report"]> & { branches?: Branch[] }) {
   const missing = (skipped ?? run.skipped_location_ids).map(id => {
     const branch = run.config.locations.find(location => location.location_id === id);
-    return `Филиал №${id}` + (branch?.external_place_id === null ? " — нет карточки в каталоге" : "");
+    return branchLabel(id, branches?.find(item => item.id === id)) + (branch?.external_place_id === null ? " — нет карточки в каталоге" : "");
   });
   return (
     <div className="panel report">
@@ -122,7 +127,7 @@ function Summary({ run, summary, skipped }: NonNullable<ReturnType<typeof useRep
         <h2>{catalogs[run.catalog_code]} · {new Date(run.accepted_at).toLocaleString("ru-RU")}</h2>
         <span className={`status ${run.status}`}>{statuses[run.status]}</span>
       </div>
-      <p>ID запуска — <code>{run.run_id}</code></p>
+      <RunSettings settings={{ grid: run.config.grid, keywords: run.config.keywords.map(phrase => phrase.text) }} />
       {!summary ? <>
         <h3>Замер завершился ошибкой</h3>
         <p>Проверок — {run.check_count}. С ошибкой — {run.failed_check_count}. Успешных — {run.succeeded_check_count}.</p>

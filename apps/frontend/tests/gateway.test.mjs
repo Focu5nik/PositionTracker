@@ -55,6 +55,9 @@ test("owner can retry after invalid password, restore session and log out", asyn
   await login(page, "demo-owner", randomUUID());
   await page.getByText("Неверный логин или пароль.").waitFor();
   await login(page, "demo-owner", process.env.DEMO_OWNER_PASSWORD);
+  const demo = page.getByRole("link", { name: "Coffee Demo" });
+  await demo.or(page.getByRole("heading", { name: "Coffee Demo" })).waitFor();
+  if (await demo.isVisible()) await demo.click();
   const company = page.getByRole("heading", { name: "Coffee Demo" });
   await company.waitFor();
   await page.reload();
@@ -116,6 +119,9 @@ test("fresh Coffee Demo handles concurrent edits, a lost receipt and a historica
   assert.equal(await mobileWidth(page), 360);
   const button = (tab, name) => tab.getByRole("button", { name, exact: true });
   await login(page, "demo-owner", process.env.DEMO_OWNER_PASSWORD);
+  const demo = page.getByRole("link", { name: "Coffee Demo" });
+  await demo.or(page.getByRole("heading", { name: "Coffee Demo" })).waitFor();
+  if (await demo.isVisible()) await demo.click();
   await page.getByText("Пока нет запусков.").waitFor();
   await button(page, "Создать проект").click();
   await page.getByRole("dialog").waitFor();
@@ -159,16 +165,17 @@ test("fresh Coffee Demo handles concurrent edits, a lost receipt and a historica
   }, { times: 1 });
   await button(page, "Запустить замер").click();
   await button(page, "Повторить отправку").click();
-  await page.getByText(`Запуск принят. ID запуска — ${firstId}`).waitFor();
+  await page.getByText("Запуск принят.", { exact: true }).waitFor();
   await page.getByRole("listitem").waitFor();
   assert.equal(await page.getByRole("listitem").count(), 1);
-  assert.ok((await page.getByRole("listitem").innerText()).includes(firstId));
+  assert.equal((await page.getByRole("listitem").innerText()).includes(firstId), false);
+  await page.getByRole("listitem").getByText("Сетка 5 × 5 · Радиус 2 км").waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
 
   await page.getByRole("combobox", { name: "Каталог" }).selectOption("fake_maps");
   await page.getByRole("combobox", { name: "Статус" }).selectOption("COMPLETED");
   await page.setViewportSize({ width: 360, height: 640 });
-  const completed = page.getByRole("listitem").filter({ hasText: firstId });
+  const completed = page.getByRole("listitem").filter({ hasText: "кофе с собой" });
   const deadline = Date.now() + 150000;
   while (Date.now() < deadline) {
     await completed.or(page.getByText("Нет запусков с такими фильтрами.")).waitFor();

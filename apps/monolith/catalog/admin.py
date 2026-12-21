@@ -46,9 +46,9 @@ class LocationListingInline(admin.TabularInline):
 
 @admin.register(Location)
 class LocationAdmin(admin.ModelAdmin):
-    list_display = ("id", "name", "company", "is_active")
+    list_display = ("id", "name", "address", "company", "is_active")
     list_filter = ("is_active",)
-    search_fields = ("name", "company__name", "listings__external_place_id")
+    search_fields = ("name", "address", "company__name", "listings__external_place_id")
     inlines = (LocationListingInline,)
 
     def get_readonly_fields(

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ApiError, errorText, submitRun, type Attempt, type Project } from "../api";
+import { ApiError, errorText, submitRun, type Attempt, type Branch, type Project } from "../api";
+import { branchLabel, catalogs } from "./labels";
 import { Dialog } from "../Dialog";
 import { branchesQuery } from "../queryClient";
 
@@ -18,22 +19,26 @@ export function NewRun({ companyId, project, token, close, accepted, checkingPro
     useQuery({ ...branchesQuery(companyId), refetchOnMount: "always" });
   const loading = fetchStatus !== "idle";
   const checking = checkingProject || loading;
-  const [selected, setSelected] = useState<number[]>();
+  const catalog = project.catalog_code;
+  const external = catalog === "yandex_maps";
+  const hasCard = (branch: Branch) => branch.catalogs?.includes(catalog)
+    ?? (!external && !!branch.fake_external_place_id);
+  const [selected, setSelected] = useState<number[] | undefined>(external ? [] : undefined);
   const [retry, setRetry] = useState<Attempt>();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const ids = selected ?? branches?.map(branch => branch.id) ?? [];
   const all = ids.length === branches?.length;
-  const skipped = branches?.filter(branch => ids.includes(branch.id) && !branch.fake_external_place_id).length ?? 0;
+  const skipped = branches?.filter(branch => ids.includes(branch.id) && !hasCard(branch)).length ?? 0;
   const { grid, keywords } = project;
   const estimate = (ids.length - skipped) * grid.size ** 2 * keywords.length;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!ids.length || busy || checking) return;
+    if (!estimate || busy || checking) return;
     const attempt: Attempt = retry ?? {
       key: crypto.randomUUID(),
-      body: { catalogs: ["fake_maps"], ...(!all && { location_ids: ids }) },
+      body: { catalogs: [catalog], ...((external || !all) && { location_ids: ids }) },
     };
     setBusy(true);
     setFailure("");
@@ -55,7 +60,7 @@ export function NewRun({ companyId, project, token, close, accepted, checkingPro
 
   return (
     <Dialog title="Новый запуск" busy={busy} close={close}>
-      <p>Fake Maps · Версия {project.config_version}</p>
+      <p>{catalogs[catalog]} · Версия {project.config_version}</p>
       <div className="settings">
         <strong>Сетка {grid.size} × {grid.size} · Радиус {grid.radius_m} м</strong>
         <p>{keywords.map(text => `«${text}»`).join(", ")}</p>
@@ -77,18 +82,18 @@ export function NewRun({ companyId, project, token, close, accepted, checkingPro
                   <input type="checkbox" checked={ids.includes(branch.id)}
                     onChange={event => setSelected(event.target.checked
                       ? [...ids, branch.id] : ids.filter(id => id !== branch.id))} />
-                  {branch.name || `Филиал №${branch.id}`}{!branch.fake_external_place_id && " · Нет карточки"}
+                  {branchLabel(branch.id, branch)}{!hasCard(branch) && " · Нет карточки"}
                 </label>
               ))}
             </fieldset>
             <p className="estimate">Ожидается проверок <strong>{estimate}</strong></p>
-            {skipped > 0 && <p>Будут пропущены филиалы без карточки Fake Maps ({skipped}).</p>}
+            {skipped > 0 && <p>Будут пропущены филиалы без карточки {catalogs[catalog]} ({skipped}).</p>}
             {failure && <p role="alert">{failure}</p>}
             <div className="actions">
               <button type="button" className="secondary" disabled={busy} onClick={close}>
                 {retry ? "К истории" : "Отмена"}
               </button>
-              <button disabled={busy || checking || !ids.length}>
+              <button disabled={busy || checking || !estimate}>
                 {checking ? "Проверяем данные…" : busy ? "Отправляем…" : retry ? "Повторить отправку" : "Запустить замер"}
               </button>
             </div>

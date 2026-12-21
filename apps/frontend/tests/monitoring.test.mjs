@@ -54,6 +54,39 @@ async function open(t, projects = [project]) {
   return { page, state };
 }
 
+test("Yandex project, explicit selection and address with no fake listing", async t => {
+  const { page, state } = await open(t);
+  const target = { ...project, catalog_code: "yandex_maps", id: "yandex", keywords: ["магазин"] };
+  state.branches = [
+    { ...branches[2], name: "Светофор", address: "Минск, Казинца, 6а", catalogs: ["yandex_maps"] },
+    { ...branches[0], name: "Светофор", address: "Минск, Козлова, 5", catalogs: ["fake_maps"] },
+  ];
+  state.write = ({ body }, respond) => {
+    if (body.catalog_code) {
+      state.projects = [project, target];
+      return respond(target, 201);
+    }
+    return respond({ runs: [{ catalog_code: "fake_maps", run_id: "wrong" },
+      { catalog_code: "yandex_maps", run_id: "real-catalog" }] }, 202);
+  };
+  await page.getByLabel("Источник проекта").selectOption("yandex_maps");
+  await button(page, "Создать проект").click();
+  await page.getByLabel("Поисковые фразы").fill("магазин");
+  await button(page, "Сохранить").click();
+  await button(page, "Новый запуск").click();
+  const launch = button(page, "Запустить замер");
+  await page.getByLabel(/Козлова.*Нет карточки/).check();
+  assert.ok(await launch.isDisabled());
+  await page.getByLabel(/Козлова/).uncheck();
+  await page.getByLabel(/Светофор.*Казинца/).check();
+  await page.getByText("Ожидается проверок 25").waitFor();
+  await launch.click();
+  await page.getByText("Запуск принят.", { exact: true }).waitFor();
+  assert.equal(await page.getByText("real-catalog").count(), 0);
+  assert.equal(state.writes[0].body.catalog_code, "yandex_maps");
+  assert.deepEqual(state.writes[1].body, { catalogs: ["yandex_maps"], location_ids: [3] });
+});
+
 test("validate normalized keywords and create only Fake Maps at the 50 phrase boundary", async t => {
   const { page, state } = await open(t, [{ ...project, catalog_code: "yandex_maps" }]);
   await button(page, "Создать проект").click();
@@ -134,7 +167,7 @@ test("active selection, missing listing, double click, retry and manual history 
   };
   await button(page, "Повторить отправку").click();
   await page.getByRole("listitem").getByText("В очереди").waitFor();
-  await page.getByText(/Запуск принят.*first/).waitFor();
+  await page.getByText("Запуск принят.", { exact: true }).waitFor();
   assert.equal(state.reads, 2);
   assert.ok(state.writes[0].key);
   assert.deepEqual(state.writes[0].body, { catalogs: ["fake_maps"], location_ids: [1] });
@@ -145,7 +178,7 @@ test("active selection, missing listing, double click, retry and manual history 
   await button(page, "Новый запуск").click();
   item.run_id = "second";
   await launch.click();
-  await page.getByText(/Запуск принят.*second/).waitFor();
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
   assert.notEqual(state.writes[2].key, state.writes[0].key);
   assert.deepEqual(state.writes[2].body, { catalogs: ["fake_maps"] });
 });
@@ -165,7 +198,7 @@ test("accepted run cancels an older history read and refetches exactly once", as
   };
   await button(page, "Новый запуск").click();
   await button(page, "Запустить замер").click();
-  await page.getByRole("listitem").getByText("new").waitFor();
+  await page.getByRole("listitem").getByText("В очереди").waitFor();
   gate.resolve([]);
   await aborted;
   assert.equal(state.reads, 3);
@@ -184,7 +217,7 @@ test("accepted run hidden by the current filters offers a reset", async t => {
   assert.equal(state.reads, 3);
   state.items = [run];
   await button(page, "Сбросить фильтры").click();
-  await page.getByRole("listitem").getByText("hidden").waitFor();
+  await page.getByRole("listitem").getByText("В очереди").waitFor();
 });
 
 test("reopening a launch checks project and branches concurrently before allowing submission", async t => {

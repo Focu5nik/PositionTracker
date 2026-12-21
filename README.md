@@ -2,6 +2,55 @@
 
 Трекер позиций филиалов в локальной поисковой выдаче. Coffee Demo охватывает три филиала, два поисковых запроса и сетку 5×5 на филиал. Для демонстрации выдачи выбери `fake_maps` (150 проверок). По умолчанию внешние запросы выключены. Для `yandex_maps` доступен [экспериментальный HTTP-адаптер](#яндекс-карты). Выключенный адаптер и заглушка `2gis_maps` завершают проверку с `FAILED` и кодом `PROVIDER_NOT_IMPLEMENTED` без наблюдения и повторов.
 
+## Быстрый старт с нуля
+
+Понадобятся Docker с Compose и Linux-контейнерами, GNU Make и PowerShell 7.2 или новее. Выполняй команды из корня репозитория. Python и Node.js для запуска через Docker устанавливать на хост не нужно.
+
+### 1. Подготовь окружение
+
+Этот блок создаёт локальный `.env` из шаблона и генерирует пару ключей для запросов Django к Tracker. Существующий `.env` он оставляет без изменений. Если в нём ещё нет ключей, воспользуйся [инструкцией для OpenSSL](#ключи-сервисных-токенов-tracker).
+
+```powershell
+if (-not (Test-Path .env)) {
+    $rsa = [System.Security.Cryptography.RSA]::Create(2048)
+    try {
+        $template = Get-Content .env.example -Raw
+        $template = $template.Replace('TRACKER_PRIVATE_KEY=', "TRACKER_PRIVATE_KEY='$($rsa.ExportPkcs8PrivateKeyPem())'")
+        $template.Replace('TRACKER_PUBLIC_KEY=', "TRACKER_PUBLIC_KEY='$($rsa.ExportSubjectPublicKeyInfoPem())'") |
+            Set-Content .env -Encoding utf8NoBOM -NoNewline
+    } finally {
+        $rsa.Dispose()
+        Remove-Variable template -ErrorAction SilentlyContinue
+    }
+}
+```
+
+### 2. Запусти сервисы и заполни БД
+
+Выполни команды по порядку. После каждой дождись успешного завершения.
+
+```powershell
+make up
+make migrate
+make seed-demo
+make seed-companies
+```
+
+| Команда | Что произойдёт |
+|---|---|
+| `make up` | Compose соберёт образы, запустит сервисы и дождётся их готовности. |
+| `make migrate` | Django и Alembic применят миграции к базам монолита и Tracker. |
+| `make seed-demo` | При первом запуске задай пароли для `demo-owner` и `demo-viewer`. Появится Coffee Demo с тремя филиалами. |
+| `make seed-companies` | Импортирует все компании из [fixtures/data.csv](fixtures/data.csv) для существующего `demo-owner`. В текущем файле у «Светофора» 12 филиалов и 24 карточки Яндекса и 2ГИС. |
+
+Обе команды заполнения можно повторять. Пароли сохранятся. Импорт выводит сводку по каждой компании. Для неизменённого «Светофора» она покажет `new=0 unchanged=12 new_listings=0`. Импорт не обращается к картам и не запускает замеры.
+
+### 3. Проверь результат
+
+Открой [кабинет владельца](http://localhost:8000/monitoring/) и войди как `demo-owner` с паролем из шага 2. В списке должны быть **Coffee Demo** и **Светофор**. Для первого замера без внешнего поиска выбери Coffee Demo и следуй [инструкции кабинета](#кабинет-владельца). Для «Светофора» отдельно [включи Яндекс Карты](#яндекс-карты) перед запуском. Проекты и поисковые фразы создаются в кабинете.
+
+Для остановки выполни `make down`. Данные останутся в томах Docker. При следующем запуске достаточно `make up` и, если появились новые миграции, `make migrate`.
+
 ## Яндекс Карты
 
 При включении оба воркера `yandex_maps` отправляют фразу и координаты точки сетки на `https://yandex.by/maps/`. Настройка распространяется и на ожидающие проверки. До включения проверь условия использования источника и привяжи к филиалам числовые ID организаций из Карт. Старые тестовые ID вида `fake_directory_101` дают `PROVIDER_INVALID_PLACE_ID` до отправки запроса.
@@ -14,14 +63,51 @@ docker compose up -d --build --no-deps worker-yandex-small worker-yandex-bulk
 
 Источник наблюдения — `yandex_maps_html`. Измерение относится к конкретному ответу по области `spn=0.045504,0.027442`. Размер области в километрах меняется с широтой. При смене структуры страницы, CAPTCHA или отказе в доступе проверь коды ошибок и отключи адаптер до диагностики. [ADR-0029](docs/adr/0029-yandex-maps-html.md)
 
-## Локальный запуск
+## Импорт филиалов Минска
 
-Понадобится Docker с плагином Compose и Linux-контейнерами. Из корня проекта в PowerShell выполни:
+Для импорта нужен работающий `monolith`. Если он был создан до подключения папки `fixtures/`, один раз выполни `docker compose up -d --build --wait monolith`. После `make migrate` и `make seed-demo` можно загружать новые файлы без пересборки. Владелец всех импортированных компаний по умолчанию — `demo-owner`.
+
+| Команда | Входной файл |
+|---|---|
+| `make seed-companies` | `fixtures/data.csv` |
+| `make seed-companies FILE=shops.csv` | `fixtures/shops.csv` |
+
+Чтобы добавить филиалы существующей компании, положи в `fixtures/` файл с новыми строками и тем же названием компании. Можно добавить в него и другие компании. Удаление строк из CSV не удаляет филиалы из базы.
+
+CSV в UTF-8 без заголовка содержит шесть полей через `;` в порядке «название компании, адрес, ссылка 2ГИС, ссылка Яндекс Карт, широта, долгота». Обе ссылки должны содержать числовой ID.
+
+В одном файле можно чередовать строки разных компаний. В этом примере с условными данными у «Альфы» два филиала, у «Беты» один.
+
+```csv
+Альфа;г. Минск, адрес 1;https://2gis.by/minsk/firm/101/;https://yandex.ru/maps/org/201;53.866152;27.521146
+Бета;г. Минск, адрес 2;https://2gis.by/minsk/firm/102/;https://yandex.ru/maps/org/202;53.897371;27.600908
+Альфа;г. Минск, адрес 3;https://2gis.by/minsk/firm/103/;https://yandex.ru/maps/org/203;53.905143;27.453503
+```
+
+Для группировки важны регистр и точное написание названия после удаления пробелов по краям. Имя из первой колонки получат и компания, и её филиалы. Для каждого нового названия команда создаёт отдельный tenant с мониторингом и назначает владельца. Если у владельца уже несколько компаний с одним именем, импорт остановится.
+
+Для проверки файла `fixtures/shops.csv` без записи выполни
 
 ```powershell
-Copy-Item .env.example .env
+docker compose exec -T monolith python -m apps.monolith.manage import_locations --file fixtures/shops.csv --dry-run
+```
+
+Для записи этого файла выполни `make seed-companies FILE=shops.csv`. Повторный импорт пропускает неизменённые филиалы. Если в CSV у одной компании дважды указан один ID в одном каталоге или данные конфликтуют с существующей карточкой, откатывается весь файл. Адрес и список кодов каталогов доступны в полях `address` и `catalogs` ответа API филиалов.
+
+Для отката на старый код сначала сохрани адреса, затем выполни `python -m apps.monolith.manage migrate catalog 0004` в контейнере монолита. Откат удаляет столбец адреса.
+
+В кабинете выбери **Источник проекта → Яндекс Карты** и настрой фразы, сетку и радиус. Перед запуском [включи воркеры Яндекса](#яндекс-карты). Отметь нужные адреса в окне **Новый запуск**. Фильтр каталога в истории действует только на список запусков. [ADR-0037](docs/adr/0037-branch-import-and-project-catalog.md)
+
+## Локальный запуск
+
+Для запуска без Make подготовь `.env` по [шагу 1](#1-подготовь-окружение). Затем из корня проекта в PowerShell выполни
+
+```powershell
 docker compose up --build --wait
 docker compose exec -T monolith python -m apps.monolith.manage migrate
+docker compose exec -T tracker python -m alembic upgrade head
+docker compose exec monolith python -m apps.monolith.manage seed_demo
+docker compose exec -T monolith python -m apps.monolith.manage import_locations
 ```
 
 Копируй `.env.example` только при первом запуске. Значения в нём предназначены для локальной разработки. Базы и учётные данные RabbitMQ инициализируются при первом запуске с пустыми томами. Имеющиеся данные сохраняются при `docker compose down`.
@@ -102,8 +188,8 @@ docker compose up -d --build --wait gateway tracker planner dispatcher finalizer
 ```
 
 1. Нажми **Создать проект** или **Настройки проекта**. Для Coffee Demo укажи «кофейня рядом» и «кофе с собой» на отдельных строках, сетку 5 × 5 и радиус 2000 м. Сохрани изменения.
-2. Открой **Новый запуск**. В кабинете доступен только Fake Maps. У трёх филиалов Coffee Demo с карточками получится 150 проверок. Можно снять отметки с части филиалов.
-3. Нажми **Запустить замер**. После приёма появится ID запуска и обновится история компании. Для проверки статуса нажми **Обновить**. Если подтверждение не пришло, используй **Повторить отправку** в том же окне. После закрытия окна проверь историю перед новым запуском.
+2. Открой **Новый запуск**. Для демонстрации выбери источник проекта Fake Maps. У трёх филиалов Coffee Demo с карточками получится 150 проверок. Можно снять отметки с части филиалов.
+3. Нажми **Запустить замер**. После подтверждения обновится история компании. В истории и в отчёте видны сетка, радиус и первые две фразы принятого запуска. Кнопка **Ещё N фраз** раскрывает остальные. Для проверки статуса нажми **Обновить**. Если подтверждение не пришло, используй **Повторить отправку** в том же окне. После закрытия окна проверь историю перед новым запуском.
 4. В **Истории запусков** выбери каталог, статус или период приёма. Обе даты включены в период по местному времени браузера. **Ещё** добавляет следующую страницу, **Обновить** возвращает к первой с текущими фильтрами. Если новый замер скрыт, нажми **Сбросить фильтры**.
 5. Для завершённого запуска нажми **Открыть**. В сводке видны пригодные измерения, покрытие, средняя позиция, топ-3, топ-10, ошибки и пропущенные филиалы. При полном сбое видны только счётчики и пропуски. Прямая ссылка на активный замер возвращает к истории. Автообновления нет.
 
@@ -404,14 +490,15 @@ docker compose run --build --rm -T -e RUN_TRACKER_DB_TESTS=1 tracker python -m p
 
 ## Демо-данные и админка
 
-После `migrate` создай данные Coffee Demo и отдельного администратора Django.
+Для запуска без терминала задай в окружении оболочки обе переменные `DEMO_OWNER_PASSWORD` и `DEMO_VIEWER_PASSWORD` перед `make seed-demo`. Make передаст их по имени. Если переменные не заданы, при первом запуске команда запросит пароли интерактивно.
+
+Для доступа к админке дополнительно создай администратора Django.
 
 ```powershell
-docker compose exec monolith python -m apps.monolith.manage seed_demo
 docker compose exec monolith python -m apps.monolith.manage createsuperuser
 ```
 
-`seed_demo` запросит пароли для `demo-owner` и `demo-viewer` и выведет ID компании. Команда создаёт один tenant, одну компанию и три филиала с тестовыми карточками трёх каталогов. Повторный запуск на готовом наборе сохраняет учётные записи и пароли. Для запуска без терминала передай в окружение контейнера `DEMO_OWNER_PASSWORD` и `DEMO_VIEWER_PASSWORD`.
+`make seed-demo` выводит ID Coffee Demo. У каждого из трёх филиалов есть тестовые карточки трёх каталогов. У `demo-viewer` есть доступ на чтение к Coffee Demo. Импорт «Светофора» не даёт ему доступа к этой компании.
 
 Админка доступна на [localhost:8000/admin/](http://localhost:8000/admin/). Для входа используй администратора, созданного через `createsuperuser`. Демо-пользователи имеют доступ к каталогу через API. Админка использует права сотрудников Django на модели.
 
@@ -482,6 +569,8 @@ git config --local core.hooksPath .githooks
 | `make down` | `docker compose --profile tests down` |
 | `make logs` | `docker compose logs --tail=100` |
 | `make migrate` | `docker compose exec -T monolith python -m apps.monolith.manage migrate` и `docker compose exec -T tracker python -m alembic upgrade head` |
+| `make seed-demo` | `docker compose exec monolith python -m apps.monolith.manage seed_demo` |
+| `make seed-companies` | `docker compose exec -T monolith python -m apps.monolith.manage import_locations --file fixtures/data.csv` |
 | `make test` | `docker compose run --build --rm -T --no-deps -e TRACKER_ENABLE_DEV_WHOAMI=0 monolith python -m pytest -q --tb=short --no-skips -m fast` |
 | `make lint` | `docker compose run --build --rm -T --no-deps monolith ruff check apps tests` и `docker compose run --rm -T --no-deps monolith mypy` |
 | `make smoke` | Два запуска из [Makefile](Makefile) внутри работающих контейнеров monolith и tracker |

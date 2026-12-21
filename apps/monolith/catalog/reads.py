@@ -30,8 +30,10 @@ def member_locations_with_listing(user_id: int) -> QuerySet[Location]:
     place = LocationListing.objects.filter(
         location_id=OuterRef("pk"), catalog_code=CatalogCode.FAKE_MAPS
     ).values("external_place_id")
-    return Location.objects.filter(company__in=member_companies(user_id)).annotate(
-        fake_external_place_id=Subquery(place)
+    return (
+        Location.objects.filter(company__in=member_companies(user_id))
+        .annotate(fake_external_place_id=Subquery(place))
+        .prefetch_related("listings")
     )
 
 

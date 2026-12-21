@@ -98,6 +98,8 @@ def test_reads_own_location_with_session(reader, locations):
         "id": own.pk,
         "company_id": own.company_id,
         "name": own.name,
+        "address": "",
+        "catalogs": ["fake_maps"],
         "latitude": "55.755800",
         "longitude": "37.617600",
         "fake_external_place_id": "fake_place_101",

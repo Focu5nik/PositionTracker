@@ -8,12 +8,37 @@ OLD = [("catalog", "0001_initial")]
 NEW = [("catalog", "0002_location_listings")]
 TRACKER_ENABLED = [("catalog", "0003_tenant_tracker_enabled")]
 PROVIDERS = [("catalog", "0004_map_provider_codes")]
+ADDRESS = [("catalog", "0005_location_address")]
 
 
 def migrate(target):
     executor = MigrationExecutor(connection)
     executor.migrate(target)
     return executor.loader.project_state(target).apps
+
+
+@pytest.mark.django_db(transaction=True)
+def test_location_address_round_trip():
+    try:
+        old = migrate(PROVIDERS)
+        tenant = old.get_model("catalog", "Tenant").objects.create(name="Tenant")
+        company = old.get_model("catalog", "Company").objects.create(
+            name="Company", tenant=tenant
+        )
+        branch = old.get_model("catalog", "Location").objects.create(
+            company=company, name="Shop", latitude=0, longitude=0
+        )
+        new = migrate(ADDRESS)
+        locations = new.get_model("catalog", "Location").objects
+        assert locations.get(pk=branch.pk).address == ""
+        locations.filter(pk=branch.pk).update(address="Address")
+        old = migrate(PROVIDERS)
+        assert (
+            old.get_model("catalog", "Location").objects.get(pk=branch.pk).name
+            == "Shop"
+        )
+    finally:
+        migrate(ADDRESS)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -69,7 +94,7 @@ def test_card_migration_round_trip_and_guard():
             == "updated-card"
         )
     finally:
-        migrate(PROVIDERS)
+        migrate(ADDRESS)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -106,7 +131,7 @@ def test_tracker_entitlement_migration_round_trip():
             == existing.pk
         )
     finally:
-        migrate(PROVIDERS)
+        migrate(ADDRESS)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -145,4 +170,4 @@ def test_listing_provider_codes_round_trip():
         migrate(TRACKER_ENABLED)
         assert cards() == original
     finally:
-        migrate(PROVIDERS)
+        migrate(ADDRESS)

@@ -45,10 +45,13 @@ export async function signOut(token?: string) {
 }
 
 export type Settings = { keywords: string[]; grid: { size: number; radius_m: number } };
-export type Project = Settings & { id: string; catalog_code: string; config_version: number };
+export type ProjectCatalog = "fake_maps" | "yandex_maps";
+export type Project = Settings & { id: string; catalog_code: ProjectCatalog; config_version: number };
 export type Branch = {
   id: number;
   name: string;
+  address: string;
+  catalogs: Run["catalog_code"][];
   is_active: boolean;
   fake_external_place_id: string | null;
 };
@@ -57,8 +60,9 @@ export type Run = {
   accepted_at: string;
   catalog_code: "fake_maps" | "yandex_maps" | "2gis_maps";
   status: "PENDING" | "RUNNING" | "COMPLETED" | "PARTIAL_FAILED" | "FAILED";
+  settings?: Settings | null;
 };
-export type Attempt = { key: string; body: { catalogs: ["fake_maps"]; location_ids?: number[] } };
+export type Attempt = { key: string; body: { catalogs: [ProjectCatalog]; location_ids?: number[] } };
 
 export class ApiError extends Error {
   constructor(readonly status: number, detail?: string) {
@@ -94,21 +98,21 @@ async function request<T>(companyId: number, path: string, signal: AbortSignal,
   return response.json();
 }
 
-export async function readProject(id: number, signal: AbortSignal) {
+export async function readProject(id: number, catalog: ProjectCatalog, signal: AbortSignal) {
   const projects = await request<Project[]>(id, "tracking-projects", signal);
-  return projects.find(project => project.catalog_code === "fake_maps") ?? null;
+  return projects.find(project => project.catalog_code === catalog) ?? null;
 }
 
 export function sameKeywords(left: string[], right: string[]) {
   return left.length === right.length && left.every(keyword => right.includes(keyword));
 }
 
-export function saveProject(id: number, project: Project | null, settings: Settings,
+export function saveProject(id: number, catalog: ProjectCatalog, project: Project | null, settings: Settings,
   signal: AbortSignal, token?: string,
 ) {
   if (!project) {
     return request<Project>(id, "tracking-projects", signal, {
-      method: "POST", token, body: { catalog_code: "fake_maps", ...settings },
+      method: "POST", token, body: { catalog_code: catalog, ...settings },
     });
   }
   const { keywords, grid } = settings;
@@ -135,7 +139,12 @@ export async function readRuns(id: number, query: string, signal: AbortSignal) {
 }
 
 export type RunDetails = Run & {
-  config: { company_id: number; locations: { location_id: number; external_place_id: string | null }[] };
+  config: {
+    company_id: number;
+    grid: Settings["grid"];
+    keywords: { keyword_id: string; text: string }[];
+    locations: { location_id: number; external_place_id: string | null }[];
+  };
   check_count: number;
   failed_check_count: number;
   succeeded_check_count: number;
@@ -191,7 +200,7 @@ export async function submitRun(id: number, attempt: Attempt, signal: AbortSigna
   const receipt = await request<{ runs: Pick<Run, "run_id" | "catalog_code">[] }>(
     id, "tracking-runs", signal, { method: "POST", token, ...attempt },
   );
-  const run = receipt.runs.find(item => item.catalog_code === "fake_maps");
+  const run = receipt.runs.find(item => item.catalog_code === attempt.body.catalogs[0]);
   if (!run?.run_id) throw new Error();
   return run.run_id;
 }

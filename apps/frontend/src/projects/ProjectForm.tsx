@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from "react";
-import { ApiError, errorText, readProject, sameKeywords, saveProject, type Project } from "../api";
+import { ApiError, errorText, readProject, sameKeywords, saveProject, type Project, type ProjectCatalog } from "../api";
+import { catalogs } from "../runs/labels";
 import { Dialog } from "../Dialog";
 
 type Props = {
   companyId: number;
+  catalog: ProjectCatalog;
   project: Project | null;
   token?: string;
   close: () => void;
@@ -17,7 +19,7 @@ function validate(keywords: string[]) {
   if (new Set(keywords).size !== keywords.length) return "Фразы не должны повторяться.";
 }
 
-export function ProjectForm({ companyId, project, token, close, saved }: Props) {
+export function ProjectForm({ companyId, catalog, project, token, close, saved }: Props) {
   const [base, setBase] = useState(project);
   const [text, setText] = useState(project?.keywords.join("\n") ?? "");
   const [grid, setGrid] = useState(project?.grid ?? { size: 5, radius_m: 2000 });
@@ -29,7 +31,7 @@ export function ProjectForm({ companyId, project, token, close, saved }: Props) 
   async function loadCurrent() {
     setBusy(true);
     try {
-      const current = await readProject(companyId, AbortSignal.timeout(20000));
+      const current = await readProject(companyId, catalog, AbortSignal.timeout(20000));
       if (!current) throw new Error();
       setBase(current);
       setGrid(current.grid);
@@ -51,7 +53,7 @@ export function ProjectForm({ companyId, project, token, close, saved }: Props) 
     setBusy(true);
     setError("");
     try {
-      saved(await saveProject(companyId, base, { keywords, grid }, AbortSignal.timeout(20000), token));
+      saved(await saveProject(companyId, catalog, base, { keywords, grid }, AbortSignal.timeout(20000), token));
     } catch (reason) {
       if (reason instanceof ApiError && reason.status < 500) {
         if (reason.status === 409) {
@@ -62,7 +64,7 @@ export function ProjectForm({ companyId, project, token, close, saved }: Props) 
         }
       } else {
         try {
-          const current = await readProject(companyId, AbortSignal.timeout(20000));
+          const current = await readProject(companyId, catalog, AbortSignal.timeout(20000));
           if (current && current.grid.size === grid.size && current.grid.radius_m === grid.radius_m
             && sameKeywords(current.keywords, keywords)) {
             return saved(current);
@@ -80,7 +82,7 @@ export function ProjectForm({ companyId, project, token, close, saved }: Props) 
 
   return (
     <Dialog title={base ? "Настройки проекта" : "Создать проект"} busy={busy} close={close}>
-      <p>Fake Maps{base && ` · Версия ${base.config_version}`}</p>
+      <p>{catalogs[catalog]}{base && ` · Версия ${base.config_version}`}</p>
       <form onSubmit={submit}>
         <fieldset disabled={busy}>
           <label>Поисковые фразы

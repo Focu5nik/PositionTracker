@@ -11,8 +11,13 @@ after(async () => browser?.close());
 
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const select = (page, name) => page.getByRole("combobox", { name });
+let runCount = 0;
 const run = (status = "COMPLETED") => ({
   run_id: randomUUID(), accepted_at: "2026-03-29T11:00:00Z", catalog_code: "fake_maps", status,
+  settings: { grid: { size: 5, radius_m: 2000 }, keywords: ["Фраза запуска " + ++runCount] },
+});
+const runRow = (page, item) => page.locator(".history > ul > li").filter({
+  has: page.getByText(item.settings.keywords[0], { exact: true }),
 });
 const historyPath = "/monitoring/?company_id=1";
 const direct = item => historyPath + "&run_id=" + item.run_id;
@@ -31,7 +36,8 @@ async function setup(t, item = run()) {
     companies: [{ id: 1, name: "Coffee Demo", is_owner: true }],
     history: () => ({ items: [item] }),
     detail: () => ({
-      ...item, config: { company_id: 1, locations: [] }, skipped_location_ids: [],
+      ...item, config: { company_id: 1, locations: [], grid: item.settings.grid,
+        keywords: item.settings.keywords.map(text => ({ keyword_id: text, text })) }, skipped_location_ids: [],
       check_count: 150, failed_check_count: 150, succeeded_check_count: 0,
     }),
     header: () => ({
@@ -54,7 +60,7 @@ async function setup(t, item = run()) {
     if (pathname === "/api/v1/companies") return reply(state.companies);
     const [, id, path] = pathname.match(/^\/api\/v1\/companies\/(\d+)\/(.+)$/) ?? [];
     if (path === "tracking-projects") return reply(await state.projects?.() ?? []);
-    if (path === "locations") return reply([{ id: 101, name: "Центр", is_active: true }]);
+    if (path === "locations") return reply(state.branches ?? [{ id: 101, name: "Центр", is_active: true }]);
     if (path === "tracking-runs") {
       const params = Object.fromEntries(searchParams);
       state.requests.push(params);
@@ -75,6 +81,74 @@ async function setup(t, item = run()) {
   });
   return { page, state, item };
 }
+
+test("history and direct reports show saved settings and expand phrases in place", async t => {
+  const { page, state, item } = await setup(t);
+  const settings = { grid: { size: 7, radius_m: 500 }, keywords: [
+    "Очень длинная фраза " + "я".repeat(180), "продуктовый магазин", "магазин рядом", "магазин в центре",
+  ] };
+  item.settings = settings;
+  const twoPhrases = run("PENDING");
+  twoPhrases.settings.keywords.push("вторая фраза");
+  const legacy = { ...run("PENDING"), settings: null };
+  state.history = () => ({ items: [item, twoPhrases, legacy] });
+  state.projects = () => [{ id: "current", config_version: 2, catalog_code: "fake_maps",
+    grid: { size: 3, radius_m: 1000 }, keywords: ["Новая фраза проекта"] }];
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.goto(historyPath);
+  const row = runRow(page, item);
+  await row.getByText("Сетка 7 × 7 · Радиус 500 м").waitFor();
+  await row.getByText(settings.keywords[1], { exact: true }).waitFor();
+  assert.equal(await runRow(page, twoPhrases).getByRole("button", { name: /Ещё/ }).count(), 0);
+  await page.getByText("Настройки запуска недоступны").waitFor();
+  assert.equal(await page.getByText(item.run_id, { exact: true }).count(), 0);
+  assert.equal(await page.getByText("ID запуска").count(), 0);
+
+  async function checkTextControl(control, previous) {
+    const [bounds, preceding] = await Promise.all([control.boundingBox(), previous.boundingBox()]);
+    assert.ok(bounds && preceding);
+    assert.ok(Math.abs(bounds.x - preceding.x) < 1);
+    assert.ok(bounds.y >= preceding.y + preceding.height - 1);
+    const style = await control.evaluate(node => {
+      const { textDecorationLine, backgroundColor, lineHeight } = getComputedStyle(node);
+      return { textDecorationLine, backgroundColor, lineHeight: Number.parseFloat(lineHeight) };
+    });
+    assert.equal(style.textDecorationLine, "underline");
+    assert.equal(style.backgroundColor, "rgba(0, 0, 0, 0)");
+    assert.ok(bounds.height <= style.lineHeight + 1);
+  }
+
+  async function checkDisclosure(block) {
+    const more = button(block, "Ещё 2 фразы");
+    const second = block.getByText(settings.keywords[1], { exact: true });
+    const last = block.getByText(settings.keywords[3], { exact: true });
+    assert.equal(await more.getAttribute("aria-expanded"), "false");
+    assert.equal(await last.isVisible(), false);
+    await checkTextControl(more, second);
+    await more.press("Enter");
+    const collapse = button(block, "Свернуть");
+    assert.equal(await collapse.getAttribute("aria-expanded"), "true");
+    await block.getByText(settings.keywords[2], { exact: true }).waitFor();
+    await last.waitFor();
+    await checkTextControl(collapse, last);
+    assert.ok(await collapse.evaluate(node => node === document.activeElement));
+    assert.equal(await mobileWidth(page), 360);
+    await collapse.press("Space");
+    await last.waitFor({ state: "hidden" });
+    assert.ok(await more.evaluate(node => node === document.activeElement));
+  }
+  await checkDisclosure(row);
+  assert.equal(state.details, 0);
+  assert.equal(state.requests.length, 1);
+  await button(row, "Открыть").click();
+  assert.equal(new URL(page.url()).searchParams.get("run_id"), item.run_id);
+  await page.reload();
+  const report = page.locator(".report");
+  await report.getByText("Сетка 7 × 7 · Радиус 500 м").waitFor();
+  await report.getByText(settings.keywords[0], { exact: true }).waitFor();
+  assert.equal(await page.getByText(item.run_id, { exact: true }).count(), 0);
+  await checkDisclosure(report);
+});
 
 test("dashboard request counts for repeated navigation, refresh and launch previews", async t => {
   const { page, state } = await setup(t);
@@ -222,7 +296,7 @@ test("history stays visible until the report is ready and revalidates on return 
   state.detail = () => gate.promise;
   await button(page, "Открыть").click();
   await button(page, "Открываем…").waitFor();
-  assert.ok(await page.getByText(item.run_id).isVisible());
+  assert.ok(await runRow(page, item).isVisible());
   gate.resolve(detail);
   await page.getByText("Итоги запуска").waitFor();
 
@@ -234,7 +308,7 @@ test("history stays visible until the report is ready and revalidates on return 
   const reads = Promise.all([page.waitForRequest("**/tracking-runs"), page.waitForRequest("**/tracking-projects")]);
   await button(page, "К истории").click();
   await reads;
-  await page.getByText(item.run_id, { exact: true }).waitFor();
+  await runRow(page, item).waitFor();
   await button(page, "Создать проект").waitFor();
   assert.equal(await page.getByText(/Загружаем/).count(), 0);
   projects.resolve([]);
@@ -247,19 +321,19 @@ test("history stays visible until the report is ready and revalidates on return 
 test("refresh retains rows on timeout, replaces them on retry and clears them on forbidden", async t => {
   const { page, state, item } = await setup(t);
   await page.goto(historyPath);
-  await page.getByText(item.run_id).waitFor();
+  await runRow(page, item).waitFor();
   const gate = Promise.withResolvers();
   state.history = () => gate.promise;
   await button(page, "Обновить").click();
   await page.locator('ul[aria-busy="true"]').waitFor();
-  assert.ok(await page.getByText(item.run_id).isVisible());
+  assert.ok(await runRow(page, item).isVisible());
   gate.resolve(504);
   await page.getByRole("alert").waitFor();
-  assert.ok(await page.getByText(item.run_id).isVisible());
+  assert.ok(await runRow(page, item).isVisible());
   const next = run();
   state.history = () => ({ items: [next] });
   await button(page, "Повторить").click();
-  await page.getByText(next.run_id).waitFor();
+  await runRow(page, next).waitFor();
   assert.equal(await page.getByRole("listitem").count(), 1);
   state.history = () => 403;
   await button(page, "Обновить").click();
@@ -280,7 +354,7 @@ test("changing filters during report loading cancels navigation and reuses only 
   await started;
   const aborted = page.waitForEvent("requestfailed", req => req.url().endsWith(item.run_id));
   await select(page, "Статус").selectOption("FAILED");
-  await page.getByText(failed.run_id).waitFor();
+  await runRow(page, failed).waitFor();
   gate.resolve(404);
   await aborted;
   assert.equal(new URL(page.url()).searchParams.has("run_id"), false);
@@ -288,8 +362,8 @@ test("changing filters during report loading cancels navigation and reuses only 
   state.history = () => refresh.promise;
   await at(page, 10_000);
   await button(page, "Сбросить фильтры").click();
-  await page.getByText(item.run_id).waitFor();
-  assert.equal(await page.getByText(failed.run_id).count(), 0);
+  await runRow(page, item).waitFor();
+  assert.equal(await runRow(page, failed).count(), 0);
   refresh.resolve({ items: [] });
   await page.getByText("Пока нет запусков.").waitFor();
 });
@@ -307,7 +381,7 @@ test("return at 9999 ms reuses history, return at 10000 ms refreshes only histor
     await at(page, ms);
     if (ms === 10000) state.history = () => ({ items: [] });
     await button(page, "К истории").click();
-    if (ms === 9999) await page.getByText(item.run_id, { exact: true }).waitFor();
+    if (ms === 9999) await runRow(page, item).waitFor();
     else await page.getByText("Пока нет запусков.").waitFor();
     assert.equal(state.requests.length, ms === 9999 ? 1 : 2);
     assert.equal(projectReads, 1);
@@ -326,7 +400,7 @@ test("refresh cancels a late next page and refetches only the first cursor", asy
   state.history = () => ({ items: [next] });
   const aborted = page.waitForEvent("requestfailed", req => req.url().endsWith("cursor=older"));
   await button(page, "Обновить").click();
-  await page.getByText(next.run_id).waitFor();
+  await runRow(page, next).waitFor();
   gate.resolve({ items: [run()] });
   await aborted;
   assert.deepEqual(state.requests, [{}, { cursor: "older" }, {}]);
@@ -336,12 +410,12 @@ test("refresh cancels a late next page and refetches only the first cursor", asy
 test("the seventh query evicts the oldest first page", async t => {
   const { page, state, item } = await setup(t);
   await page.goto(historyPath);
-  await page.getByText(item.run_id).waitFor();
+  await runRow(page, item).waitFor();
   for (let day = 1; day <= 6; day++) {
     const row = run();
     state.history = () => ({ items: [row] });
     await page.getByLabel("Дата с").fill("2026-03-0" + day);
-    await page.getByText(row.run_id).waitFor();
+    await runRow(page, row).waitFor();
   }
   const gate = Promise.withResolvers();
   state.history = () => gate.promise;
@@ -349,7 +423,7 @@ test("the seventh query evicts the oldest first page", async t => {
   await page.getByText("Загружаем историю…").waitFor();
   assert.equal(await page.getByRole("listitem").count(), 0);
   gate.resolve({ items: [item] });
-  await page.getByText(item.run_id).waitFor();
+  await runRow(page, item).waitFor();
 });
 
 test("a forbidden report discards snapshots before returning to history", async t => {
@@ -377,7 +451,7 @@ test("filters use local day boundaries, reset cursors and survive navigation", a
   state.history = params => params.cursor ? { items: [other] } : { items: [item], next_cursor: "opaque+/_=" };
   await page.goto("/monitoring/");
   await button(page, "Ещё").click();
-  await page.getByText(other.run_id).waitFor();
+  await runRow(page, other).waitFor();
   assert.equal(state.requests.at(-1).cursor, "opaque+/_=");
   await select(page, "Каталог").selectOption("fake_maps");
   await select(page, "Статус").selectOption("COMPLETED");
@@ -399,7 +473,7 @@ test("filters use local day boundaries, reset cursors and survive navigation", a
   assert.equal(await page.getByLabel("Дата с").inputValue(), "2026-03-29");
   assert.equal(await select(page, "Статус").inputValue(), "COMPLETED");
   await button(page, "Ещё").click();
-  await page.getByText(other.run_id).waitFor();
+  await runRow(page, other).waitFor();
   await button(page, "Обновить").click();
   await button(page, "Ещё").waitFor();
   assert.equal(state.requests.at(-1).cursor, undefined);
@@ -424,10 +498,10 @@ test("a failed next page retries the same cursor without dropping previous rows"
   await page.goto(historyPath);
   await button(page, "Ещё").click();
   await page.getByText("Не удалось загрузить историю.").waitFor();
-  await page.getByText(item.run_id).waitFor();
+  await runRow(page, item).waitFor();
   state.history = () => ({ items: [next] });
   await button(page, "Повторить").click();
-  await page.getByText(next.run_id).waitFor();
+  await runRow(page, next).waitFor();
   assert.equal(await page.getByRole("listitem").count(), 2);
   assert.deepEqual(state.requests, [{}, { cursor: "next" }, { cursor: "next" }]);
 });
@@ -508,7 +582,7 @@ test("stale or inconsistent reports are hidden, empty plans explain skips, 404 c
   const detail = state.detail();
   state.detail = () => ({
     ...detail, check_count: 0, skipped_location_ids: [101],
-    config: { company_id: 1, locations: [{ location_id: 101, external_place_id: null }] },
+    config: { ...detail.config, locations: [{ location_id: 101, external_place_id: null }] },
   });
   state.summary = () => ({
     ...state.header(), total_checks: 0, valid_checks: 0, failed_checks: 0, data_quality_excluded: 0,
@@ -516,7 +590,7 @@ test("stale or inconsistent reports are hidden, empty plans explain skips, 404 c
   });
   await button(page, "Повторить").click();
   await page.getByText("Для этого запуска нет точек проверки.").waitFor();
-  await page.getByText("Филиал №101 — нет карточки в каталоге").waitFor();
+  await page.getByText("Центр — нет карточки в каталоге").waitFor();
   assert.equal(state.tiles, 0);
   assert.equal(await page.locator(".grid-map").count(), 0);
   await button(page, "К истории").click();
@@ -545,11 +619,11 @@ test("a delayed history response cannot repopulate another company", async t => 
   await page.getByText("Загружаем историю…").waitFor();
   await page.getByText("Сменить компанию").click();
   await page.getByText("Вторая компания").click();
-  await page.getByText(second.run_id).waitFor();
+  await runRow(page, second).waitFor();
   release();
   await button(page, "Обновить").click();
-  await page.getByText(second.run_id).waitFor();
-  assert.equal(await page.getByText(item.run_id).count(), 0);
+  await runRow(page, second).waitFor();
+  assert.equal(await runRow(page, item).count(), 0);
   assert.deepEqual(state.requests.at(-1), {});
 });
 
@@ -565,10 +639,10 @@ test("a stale filter request is cancelled and a changed run status blocks the re
   await started;
   const aborted = page.waitForEvent("requestfailed", req => req.url().endsWith("/tracking-runs"));
   await select(page, "Статус").selectOption("COMPLETED");
-  await page.getByText(item.run_id).waitFor();
+  await runRow(page, item).waitFor();
   release();
   await aborted;
-  assert.equal(await page.getByText(old.run_id).count(), 0);
+  assert.equal(await runRow(page, old).count(), 0);
   item.status = "RUNNING";
   await button(page, "Открыть").click();
   await page.getByText("Замер ещё выполняется").waitFor();
@@ -593,20 +667,78 @@ function branch(size, location_id) {
   };
 }
 
+test("point card uses the marker palette for each phrase result", async t => {
+  const { page, state, item } = await setup(t, run("PARTIAL_FAILED"));
+  await localTiles(page);
+  await page.setViewportSize({ width: 360, height: 640 });
+  const results = [
+    { keyword_id: "a", text: "магазин", rank: 3, label: "Позиция 3" },
+    { keyword_id: "b", text: "продуктовый магазин", rank: 4, label: "Позиция 4" },
+    { keyword_id: "c", text: "магазин рядом", rank: 11, label: "Позиция 11" },
+    { keyword_id: "d", text: "магазин в центре", rank: null, label: "Техническая ошибка" },
+  ];
+  const grid = branch(3, 101);
+  const cells = grid.keyword_results[0].cells;
+  grid.keyword_results = results.map(({ keyword_id, rank }) => ({
+    keyword_id,
+    cells: cells.map(cell => ({ ...cell, rank, state: rank === null ? "FAILED" : "MEASURED",
+      outcome: rank === null ? null : "FOUND" })),
+  }));
+  state.grid = () => ({ ...state.header(), grids: [grid], skipped_location_ids: [],
+    keywords: results.map(({ keyword_id, text }) => ({ keyword_id, text })) });
+
+  await page.goto(direct(item));
+  await button(page, "B2 · Позиция 3").tap();
+  const card = page.locator(".point-card");
+  const cardColors = await Promise.all(results.map(({ label }) =>
+    card.getByText(label, { exact: true }).evaluate(node => getComputedStyle(node).backgroundColor)));
+  for (const [index, { keyword_id, label }] of results.entries()) {
+    await select(page, "Поисковая фраза").selectOption(keyword_id);
+    const pin = button(page, "B2 · " + label);
+    const pinBackground = await pin.evaluate(node => getComputedStyle(node).backgroundColor);
+    assert.equal(cardColors[index], pinBackground, label);
+  }
+  assert.equal(await card.getByText("Позиция 4", { exact: true }).evaluate(node => getComputedStyle(node).color),
+    "rgb(51, 38, 0)");
+});
+
 for (const size of [3, 5, 7]) {
   test(size + "x" + size + " grid joins shuffled cells, preserves selection and fits the mobile screen", async t => {
     const { page, state, item } = await setup(t, run("PARTIAL_FAILED"));
     const tiles = await localTiles(page, size === 7);
     await page.setViewportSize({ width: 360, height: 640 });
     const grids = [branch(size, 101), branch(size, 102)];
+    state.branches = [{ id: 101, name: "Светофор", address: "г. Минск, улица Казинца, 6а", is_active: true }];
     state.grid = () => ({ ...state.header(), grids, skipped_location_ids: [],
-      keywords: [{ keyword_id: "a", text: "рядом" }, { keyword_id: "b", text: "с собой" }] });
+      keywords: [{ keyword_id: "a", text: "рядом" }, { keyword_id: "b", text: size === 7 ? "я".repeat(200) : "продуктовый магазин" }] });
     const summary = state.summary();
     state.summary = () => ({ ...summary, failed_checks: 2, data_quality_excluded: 1 });
     await page.goto(direct(item));
-    await page.getByText("Центр", { exact: true }).waitFor({ state: "attached" });
+    const label = "Светофор — г. Минск, улица Казинца, 6а";
+    await page.locator(".current-branch").filter({ hasText: label }).waitFor();
+    assert.equal(await select(page, "Филиал").locator(":checked").innerText(), label);
     await page.locator(".pin.chosen").waitFor();
     assert.equal(await page.locator(".pin").count(), size ** 2);
+    if (size === 3) {
+      const legend = page.locator(".legend");
+      for (const [rank, range, background] of [
+        [3, "1–3", "rgb(22, 117, 59)"],
+        [4, "4–10", "rgb(250, 204, 21)"],
+        [10, "4–10", "rgb(250, 204, 21)"],
+        [11, "11+", "rgb(187, 38, 43)"],
+      ]) {
+        const pin = page.getByRole("button", { name: new RegExp(` · Позиция ${rank}$`) });
+        const swatch = legend.getByText(range, { exact: true }).locator("b");
+        assert.equal(await pin.evaluate(node => getComputedStyle(node).backgroundColor), background, `Rank ${rank}`);
+        assert.equal(await swatch.evaluate(node => getComputedStyle(node).backgroundColor), background, range);
+      }
+      const yellow = button(page, "B3 · Позиция 4");
+      assert.equal(await yellow.evaluate(node => getComputedStyle(node).color), "rgb(51, 38, 0)");
+      const error = button(page, "B1 · Техническая ошибка");
+      assert.equal(await error.evaluate(node => getComputedStyle(node).backgroundColor), "rgb(51, 65, 85)");
+      assert.equal(await legend.getByText("!", { exact: true }).evaluate(node => getComputedStyle(node).backgroundColor),
+        "rgb(51, 65, 85)");
+    }
     const center = ["B2", "C3", "D4"][(size - 3) / 2];
     assert.match(await page.locator(".chosen").innerText(), new RegExp(center));
     const map = page.locator(".grid-map");
@@ -633,6 +765,17 @@ for (const size of [3, 5, 7]) {
     await button(page, "A1 · Вне проверенного топа").tap();
     await card.getByText("Точка A1").waitFor();
     assert.match(await card.innerText(), /55\.80000, 37\.60000/);
+    const values = card.locator(".point-values");
+    assert.ok(await values.evaluate(list => list.scrollWidth <= list.clientWidth));
+    for (const result of await values.locator("b").all()) {
+      assert.ok(await result.evaluate(label => {
+        const phrase = document.createRange();
+        phrase.selectNodeContents(label.parentElement.firstChild);
+        const text = phrase.getBoundingClientRect();
+        const value = label.getBoundingClientRect();
+        return value.top >= text.bottom && Math.abs(value.left - text.left) < 1;
+      }), "Each result should start below its phrase at the same left edge");
+    }
     await page.waitForFunction(() => {
       const area = document.querySelector(".grid-map").getBoundingClientRect();
       const popup = document.querySelector(".leaflet-popup")?.getBoundingClientRect();

@@ -268,6 +268,26 @@ def test_django_reads_running_and_partial_reports_with_pinned_project_settings(
         )
         assert updated.status_code == 200
         assert updated.json()["config_version"] == 2
+        newest = start_run(
+            tracker, token_headers, "fake_maps", "updated-settings", single=True
+        )
+
+    history = read(browser, history_url(company), limit=1)
+    [latest] = history["items"]
+    assert latest["run_id"] == newest
+    assert latest["settings"] == {
+        "grid": {"size": 3, "radius_m": 500},
+        "keywords": ["new"],
+    }
+    [previous] = read(browser, history_url(company), cursor=history["next_cursor"])[
+        "items"
+    ]
+    assert previous["run_id"] == run_id
+    assert previous["settings"] == {
+        "grid": project["grid"],
+        "keywords": project["keywords"],
+    }
+    assert read(browser, history_url(sibling))["items"] == []
 
     assert run_async(plan(run_id))[0].check_count == 50
     save_fixture_observations(schema, run_id, 1, "FOUND", 4)

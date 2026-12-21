@@ -180,9 +180,15 @@ class CompanyHistoryQuery(BaseModel):
         return self
 
 
+class RunSettings(BaseModel):
+    grid: ProjectGrid
+    keywords: list[str]
+
+
 class CompanyRunHistoryItem(RunHistoryItem):
     project_id: UUID
     catalog_code: CatalogCode
+    settings: RunSettings | None = None
 
 
 class CompanyRunHistoryPage(BaseModel):

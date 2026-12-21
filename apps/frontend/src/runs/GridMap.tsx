@@ -73,11 +73,14 @@ export function GridMap({ grid, keyword, selected, select }: Props) {
                   <strong>Точка {point.name}{point === grid.center && " · Центр сетки"}</strong>
                   <div>{point.lat.toFixed(5)}, {point.lng.toFixed(5)}</div>
                   <div className="point-values" tabIndex={0}>
-                    {grid.phrases.map(({ keyword_id, text }) => (
-                      <div key={keyword_id} className={keyword_id === keyword ? "current" : ""}>
-                        {text} <b>{describe(point.values.get(keyword_id)!).label}</b>
-                      </div>
-                    ))}
+                    {grid.phrases.map(({ keyword_id, text }) => {
+                      const { tone, label } = describe(point.values.get(keyword_id)!);
+                      return (
+                        <div key={keyword_id} className={keyword_id === keyword ? "current" : ""}>
+                          {text} <b className={`point-result ${tone}`}>{label}</b>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </Popup>

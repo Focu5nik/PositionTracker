@@ -1,12 +1,14 @@
 DOCKER ?= docker
 COMPOSE = $(DOCKER) compose
+MANAGE = $(COMPOSE) exec -T monolith python -m apps.monolith.manage
+FILE ?= data.csv
 PYTEST = python -m pytest -q --tb=short --no-skips $(PYTEST_ARGS)
 RUN = $(COMPOSE) run --rm -T --no-deps $(if $(REPORTS),-v ./test-results:/reports)
 report = $(if $(REPORTS),--junitxml=/reports/$(1).xml)
 smoke_report = $(if $(REPORTS),--junitxml=/tmp/$(1).xml)
 select = -m "$(1)$(if $(FILTER), and ($(FILTER)))"
 
-.PHONY: up up-diagnostics down logs lint migrate build test-up test-postgres test test-integration \
+.PHONY: up up-diagnostics down logs lint migrate seed-demo seed-companies build test-up test-postgres test test-integration \
 	test-django-db test-migrations test-delivery smoke test-all test-profile \
 	test-e2e test-race test-chaos
 
@@ -30,8 +32,19 @@ lint: build
 	$(COMPOSE) run --rm -T --no-deps monolith mypy
 
 migrate:
-	$(COMPOSE) exec -T monolith python -m apps.monolith.manage migrate
+	$(MANAGE) migrate
 	$(COMPOSE) exec -T tracker python -m alembic upgrade head
+
+ifneq ($(and $(value DEMO_OWNER_PASSWORD),$(value DEMO_VIEWER_PASSWORD)),)
+DEMO_EXEC_FLAGS = -T -e DEMO_OWNER_PASSWORD -e DEMO_VIEWER_PASSWORD
+endif
+
+seed-demo:
+	$(COMPOSE) exec $(DEMO_EXEC_FLAGS) monolith python -m apps.monolith.manage seed_demo
+
+#make seed-companies FILE=shops.csv
+seed-companies:
+	$(MANAGE) import_locations --file "fixtures/$(FILE)"
 
 test-up: build
 	$(COMPOSE) up --wait monolith tracker rabbitmq redis

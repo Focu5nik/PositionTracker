@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
-import { errorText, type ApiError, type Company } from "./api";
+import { errorText, type ApiError, type Company, type ProjectCatalog } from "./api";
 import { createCompanyClient, projectQuery } from "./queryClient";
 import { ProjectForm } from "./projects/ProjectForm";
 import { History } from "./runs/History";
@@ -74,7 +74,8 @@ function Workspace({ company, token, params, pending, navigate }: Props & {
   params: URLSearchParams; pending: boolean; navigate: (next: URLSearchParams) => void;
 }) {
   const client = useQueryClient();
-  const options = projectQuery(company.id);
+  const catalog: ProjectCatalog = params.get("project_catalog") === "yandex_maps" ? "yandex_maps" : "fake_maps";
+  const options = projectQuery(company.id, catalog);
   const { data: project, error, refetch, fetchStatus } = useQuery(options);
   const loading = fetchStatus !== "idle";
   const opening = params.has("run_id");
@@ -98,7 +99,17 @@ function Workspace({ company, token, params, pending, navigate }: Props & {
           <button className="secondary" disabled={loading} onClick={() => { close(); void refetch(); }}>Повторить</button>
         </> : project === undefined ? <p role="status">Загружаем проект…</p> : <>
           <div>
-            <strong>Fake Maps</strong>
+            <label className="project-catalog">Источник проекта
+              <select value={catalog} disabled={opening || !!dialog} onChange={event => {
+                const next = new URLSearchParams(params);
+                next.set("project_catalog", event.target.value);
+                setNotice("");
+                navigate(next);
+              }}>
+                <option value="fake_maps">Fake Maps</option>
+                <option value="yandex_maps">Яндекс Карты</option>
+              </select>
+            </label>
             <p>{project
               ? `Фраз в проекте — ${project.keywords.length} · Сетка ${project.grid.size} × ${project.grid.size} · Радиус ${project.grid.radius_m} м`
               : "Создайте проект, чтобы проверить позиции филиалов."}</p>
@@ -112,18 +123,18 @@ function Workspace({ company, token, params, pending, navigate }: Props & {
       {pending && <p role="status" className="notice">Замер ещё выполняется</p>}
       <History companyId={company.id} receipt={receipt} params={params} navigate={navigate} />
       {dialog === "project" && project !== undefined &&
-        <ProjectForm companyId={company.id} token={token} project={project} close={close}
+        <ProjectForm key={catalog} catalog={catalog} companyId={company.id} token={token} project={project} close={close}
           saved={value => {
             client.setQueryData(options.queryKey, value);
             setNotice("Настройки проекта сохранены.");
             close();
           }} />}
       {dialog === "run" && project && !error &&
-        <NewRun companyId={company.id} token={token} project={project} close={close} checkingProject={loading}
+        <NewRun key={catalog} companyId={company.id} token={token} project={project} close={close} checkingProject={loading}
           accepted={id => {
             void refreshHistory(client, company.id);
             setReceipt(id);
-            setNotice(`Запуск принят. ID запуска — ${id}`);
+            setNotice("Запуск принят.");
             close();
           }} />}
     </div>

@@ -99,6 +99,8 @@ services:
 
   monolith:
     <<: *app
+    volumes:
+      - ./fixtures:/app/fixtures:ro
     command: [python, -m, apps.monolith.manage, runserver, "0.0.0.0:8000", --noreload, --insecure]
     environment:
       DB_HOST: postgres
@@ -181,27 +183,33 @@ services:
 
   worker-maps-small:
     <<: *image
+    scale: ${TRACKER_FAKE_MAPS_ENABLED:-1}
     command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.fake_maps.small"]
     environment: *worker-env
     depends_on: *worker-dependencies
     stop_grace_period: 20s
   worker-maps-bulk:
     extends: worker-maps-small
+    scale: ${TRACKER_FAKE_MAPS_ENABLED:-1}
     command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.fake_maps.bulk"]
   worker-yandex-small:
     extends: worker-maps-small
+    scale: ${TRACKER_YANDEX_MAPS_ENABLED:-0}
     environment: &yandex-env
       TRACKER_YANDEX_MAPS_ENABLED: ${TRACKER_YANDEX_MAPS_ENABLED:-0}
     command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.yandex_maps.small"]
   worker-yandex-bulk:
     extends: worker-maps-small
+    scale: ${TRACKER_YANDEX_MAPS_ENABLED:-0}
     environment: *yandex-env
     command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.yandex_maps.bulk"]
   worker-2gis-small:
     extends: worker-maps-small
+    scale: ${TRACKER_2GIS_MAPS_ENABLED:-0}
     command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.2gis_maps.small"]
   worker-2gis-bulk:
     extends: worker-maps-small
+    scale: ${TRACKER_2GIS_MAPS_ENABLED:-0}
     command: [celery, -A, tracker.check_delivery.celery_app, worker, --loglevel=INFO, -Q, "${TRACKER_CHECK_QUEUE_PREFIX:-tracking.v3}.2gis_maps.bulk"]
 
 volumes:

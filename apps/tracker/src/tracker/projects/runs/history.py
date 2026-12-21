@@ -2,18 +2,20 @@ from base64 import b64decode, urlsafe_b64encode
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Select, select, true, tuple_
+from sqlalchemy import Select, func, select, true, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from apps.tracker_contract.projects import ProjectGrid
 from apps.tracker_contract.runs import (
     CompanyHistoryQuery,
     CompanyRunHistoryItem,
     CompanyRunHistoryPage,
     RunHistoryItem,
     RunHistoryPage,
+    RunSettings,
 )
 
-from ..models import TrackingProject
+from ..models import ProjectConfigVersion, ProjectKeyword, TrackingProject
 from .models import TrackingRun
 
 type HistoryPosition = tuple[datetime, UUID]
@@ -40,10 +42,13 @@ def decode_cursor(cursor: str) -> HistoryPosition:
 
 def project_run_page(
     limit: int, before: HistoryPosition | None
-) -> Select[UUID, datetime, str]:
+) -> Select[UUID, datetime, str, UUID]:
     page = (
         select(
-            TrackingRun.id.label("run_id"), TrackingRun.accepted_at, TrackingRun.status
+            TrackingRun.id.label("run_id"),
+            TrackingRun.accepted_at,
+            TrackingRun.status,
+            TrackingRun.config_id,
         )
         .where(TrackingRun.project_id == TrackingProject.id)
         .order_by(TrackingRun.accepted_at.desc(), TrackingRun.id.desc())
@@ -114,6 +119,12 @@ async def list_company_runs(
         if query.catalog_code is not None
         else true()
     )
+    keywords = (
+        select(func.array_agg(ProjectKeyword.text))
+        .where(ProjectKeyword.config_id == ProjectConfigVersion.id)
+        .correlate(ProjectConfigVersion)
+        .scalar_subquery()
+    )
     result = await session.execute(
         select(
             TrackingProject.id.label("project_id"),
@@ -121,9 +132,13 @@ async def list_company_runs(
             runs.c.run_id,
             runs.c.accepted_at,
             runs.c.status,
+            ProjectConfigVersion.grid_size,
+            ProjectConfigVersion.radius_m,
+            keywords.label("keywords"),
         )
         .select_from(TrackingProject)
         .join(runs, true())
+        .join(ProjectConfigVersion, ProjectConfigVersion.id == runs.c.config_id)
         .where(
             catalogs,
             TrackingProject.tenant_id == tenant_id,
@@ -133,7 +148,18 @@ async def list_company_runs(
         .limit(limit + 1)
     )
     rows = result.mappings().all()
-    items = [CompanyRunHistoryItem.model_validate(row) for row in rows[:limit]]
+    items = [
+        CompanyRunHistoryItem.model_validate(
+            dict(
+                row,
+                settings=RunSettings(
+                    grid=ProjectGrid(size=row.grid_size, radius_m=row.radius_m),
+                    keywords=sorted(row.keywords or []),
+                ),
+            )
+        )
+        for row in rows[:limit]
+    ]
     return CompanyRunHistoryPage(
         company_id=company_id,
         items=items,

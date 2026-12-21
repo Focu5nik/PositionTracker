@@ -25,6 +25,7 @@ class Company(models.Model):
 class Location(models.Model):
     company = models.ForeignKey(Company, on_delete=models.CASCADE)
     name = models.CharField(max_length=255)
+    address = models.CharField(max_length=512, blank=True, default="")
     latitude = models.DecimalField(
         max_digits=9,
         decimal_places=6,
